@@ -451,6 +451,8 @@ export const api = {
     ride_date?: string | null;
     pickup_address?: string | null;
     dropoff_address?: string | null;
+    distance_km?: number | null;
+    duration_minutes?: number | null;
     passengers?: number;
     flight_number?: string | null;
     driver_name?: string | null;
@@ -564,10 +566,18 @@ export const api = {
   },
 
   async estimateFare(payload: {
+    company_profile_id?: number | null;
     pricing_mode: 'transfer' | 'hourly';
     distance_km: number;
     duration_minutes: number;
+    round_trip?: boolean;
+    approach_km?: number;
+    return_empty_km?: number;
+    included_km_per_hour?: number;
+    surcharge_percent?: number;
     tolls_ht: number;
+    parking_ht?: number;
+    extras_ht?: number;
     platform_commission_percent: number;
   }): Promise<FareEstimate> {
     const res = await requestJson<{ data: FareEstimate }>('/api/ride-invoice/calculator/estimate', {

@@ -147,7 +147,22 @@ export interface RideExpense {
 }
 
 export interface FareEstimate {
+  company_profile_id?: number | null;
+  company_name?: string | null;
   pricing_mode: 'transfer' | 'hourly';
+  round_trip?: boolean;
+  effective_distance_km?: number;
+  effective_duration_minutes?: number;
+  deadhead_km?: number;
+  total_driven_km?: number;
+  hours?: number | null;
+  included_km?: number | null;
+  extra_km?: number;
+  extra_km_ht?: number;
+  surcharge_percent?: number;
+  surcharge_ht?: number;
+  parking_ht?: number;
+  extras_ht?: number;
   currency: string;
   subtotal_ht: number;
   vat_rate: number;
@@ -156,6 +171,7 @@ export interface FareEstimate {
   costs: {
     vehicle_cost: number;
     tolls_ht: number;
+    parking_ht?: number;
     platform_fee: number;
     total_costs: number;
   };

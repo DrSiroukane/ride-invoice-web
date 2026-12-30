@@ -276,7 +276,7 @@ export default function App() {
           <div className="w-full max-w-5xl mx-auto">
             {tab === 'dashboard' && <DashboardTab lang={lang} planBadge={planBadge} onNavigate={setTab} />}
             {tab === 'documents' && <DocumentsTab lang={lang} />}
-            {tab === 'calculator' && <CalculatorTab lang={lang} />}
+            {tab === 'calculator' && <CalculatorTab lang={lang} onNavigate={setTab} />}
             {tab === 'clients' && <ClientsExpensesTab lang={lang} />}
             {tab === 'profile' && <CompanyProfileTab lang={lang} />}
             {tab === 'account' && (
