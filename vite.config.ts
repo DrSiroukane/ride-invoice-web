@@ -9,13 +9,13 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['icons/icon-192.png', 'icons/icon-512.png', 'icons/icon.svg'],
+      includeAssets: ['icons/favicon-64.png', 'icons/icon-192.png', 'icons/icon-512.png'],
       manifest: {
         name: 'Ride Invoice — VTC Billing & Bons de commande',
         short_name: 'Ride Invoice',
         description: 'VTC quotes, Bons de commande, invoices, expenses, and fare calculator.',
         theme_color: '#059669',
-        background_color: '#0f172a',
+        background_color: '#ffffff',
         display: 'standalone',
         orientation: 'portrait-primary',
         start_url: '/',

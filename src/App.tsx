@@ -581,9 +581,11 @@ export default function App() {
       {/* Top header */}
       <header className="sticky top-0 z-30 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 py-3 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="h-8 w-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0">
-            <FileText className="h-4 w-4" />
-          </div>
+          <img
+            src="/icons/icon-192.png"
+            alt={t(lang, 'appName')}
+            className="h-9 w-9 rounded-lg bg-white border border-slate-200 dark:border-slate-700 object-contain p-0.5 shrink-0 shadow-xs"
+          />
           <div className="truncate">
             <div className="text-sm font-bold text-slate-900 dark:text-white leading-tight">{t(lang, 'appName')}</div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{user.name}</div>

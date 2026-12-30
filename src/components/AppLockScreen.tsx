@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Delete, Fingerprint, Loader2, Lock, LogOut } from 'lucide-react';
+import { Delete, Fingerprint, Loader2, LogOut } from 'lucide-react';
 import { t } from '../lib/i18n';
 import { getPinStatus, hasBiometricEnabled, verifyAppPin, verifyBiometric } from '../lib/offlineSecurity';
 import type { UiLang, User } from '../types';
@@ -95,9 +95,11 @@ export function AppLockScreen({ lang, user, onUnlocked, onLogout }: Props) {
   return (
     <div className="min-h-screen flex items-center justify-center bg-slate-100 dark:bg-slate-950 p-4">
       <div className="w-full max-w-sm ri-modal p-6 sm:p-7 space-y-5 text-center">
-        <div className="mx-auto h-12 w-12 rounded-2xl bg-emerald-600 text-white flex items-center justify-center">
-          <Lock className="h-6 w-6" />
-        </div>
+        <img
+          src="/icons/icon-192.png"
+          alt={t(lang, 'appName')}
+          className="mx-auto h-14 w-14 rounded-2xl bg-white border border-slate-200 dark:border-slate-700 object-contain p-1 shadow-xs"
+        />
         <div>
           <h2 className="text-lg font-bold text-slate-900 dark:text-white">{t(lang, 'unlockAppTitle')}</h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">

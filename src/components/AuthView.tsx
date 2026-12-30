@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { FileText, Loader2 } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import { api } from '../lib/api';
 import { t } from '../lib/i18n';
 import type { AuthMode } from '../lib/router';
@@ -96,9 +96,11 @@ export function AuthView({
       <div className="w-full max-w-md ri-modal p-6 sm:p-8">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
           <div className="flex items-center gap-2.5">
-            <div className="h-10 w-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
-              <FileText className="h-5 w-5" />
-            </div>
+            <img
+              src="/icons/icon-192.png"
+              alt={t(lang, 'appName')}
+              className="h-11 w-11 rounded-xl bg-white border border-slate-200 dark:border-slate-700 object-contain p-0.5 shrink-0 shadow-xs"
+            />
             <div>
               <h1 className="text-lg font-bold text-slate-900 dark:text-white leading-tight">{t(lang, 'appName')}</h1>
               <p className="text-xs text-slate-500 dark:text-slate-400">{t(lang, 'tagline')}</p>
