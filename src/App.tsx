@@ -13,7 +13,7 @@ import {
 import { api, clearAuth, getStoredToken, getStoredUser } from './lib/api';
 import { t } from './lib/i18n';
 import { useLocationSync, type AppTab, type AuthMode } from './lib/router';
-import type { UiLang, User } from './types';
+import type { LicenseStatusData, UiLang, User } from './types';
 import { AuthView } from './components/AuthView';
 import { LicenseGateView } from './components/LicenseGateView';
 import { DashboardTab } from './components/DashboardTab';
@@ -37,7 +37,11 @@ export default function App() {
   const [theme, setTheme] = useState<ThemeMode>(() => (localStorage.getItem('ri_theme') as ThemeMode) || 'system');
   const [user, setUser] = useState<User | null>(() => (getStoredToken() ? getStoredUser() : null));
   const [licenseState, setLicenseState] = useState<'checking' | 'ok' | 'required'>('checking');
-  const [licenseReason, setLicenseReason] = useState<{ status: string; message?: string | null }>({ status: 'no_license' });
+  const [licenseReason, setLicenseReason] = useState<{
+    status: string;
+    message?: string | null;
+    availableLicenses?: LicenseStatusData['availableLicenses'];
+  }>({ status: 'no_license' });
   const [planBadge, setPlanBadge] = useState<string | null>(null);
   const [licenseExpiresAt, setLicenseExpiresAt] = useState<string | null>(null);
   const [offline, setOffline] = useState(!navigator.onLine);
@@ -93,7 +97,11 @@ export default function App() {
         setLicenseExpiresAt(res.data?.expired_at ?? null);
         setLicenseState('ok');
       } else {
-        setLicenseReason({ status: res.status, message: res.message });
+        setLicenseReason({
+          status: res.status,
+          message: res.message,
+          availableLicenses: res.data?.availableLicenses ?? [],
+        });
         setLicenseState('required');
       }
     } catch (err: any) {
@@ -175,6 +183,7 @@ export default function App() {
         lang={lang}
         reasonStatus={licenseReason.status}
         reasonMessage={licenseReason.message}
+        availableLicenses={licenseReason.availableLicenses}
         onActivated={() => void verifyLicense()}
         onLogout={handleLogout}
       />

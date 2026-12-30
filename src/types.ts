@@ -15,7 +15,10 @@ export interface LicenseStatusData {
   expired_at?: string | null;
   availableLicenses?: Array<{
     id: number;
+    license_key?: string;
+    plan?: string;
     name?: string;
+    max_devices?: number;
     available_spot: number;
     status: string;
   }>;
@@ -78,6 +81,8 @@ export interface InvoiceClient {
   postal_code?: string | null;
   siret?: string | null;
   vat_number?: string | null;
+  documents_count?: number;
+  deleted_at?: string | null;
 }
 
 export interface RideDocumentItem {

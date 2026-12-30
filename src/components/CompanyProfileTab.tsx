@@ -18,6 +18,7 @@ import {
 import { api } from '../lib/api';
 import { t } from '../lib/i18n';
 import type { CompanyProfile, DocLang, RideDriver, UiLang } from '../types';
+import { ConfirmModal } from './ConfirmModal';
 
 interface Props {
   lang: UiLang;
@@ -33,6 +34,12 @@ export function CompanyProfileTab({ lang }: Props) {
 
   const [editingCompany, setEditingCompany] = useState<Partial<CompanyProfile> | null>(null);
   const [editingDriver, setEditingDriver] = useState<Partial<RideDriver> | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<
+    | { kind: 'company'; item: CompanyProfile }
+    | { kind: 'driver'; item: RideDriver }
+    | null
+  >(null);
+  const [busyDelete, setBusyDelete] = useState(false);
 
   function showToast(msg: string) {
     setToast(msg);
@@ -64,10 +71,24 @@ export function CompanyProfileTab({ lang }: Props) {
     await load();
   }
 
-  async function deleteCompany(c: CompanyProfile) {
-    if (!c.id) return;
-    await api.deleteCompany(c.id);
-    await load();
+  async function confirmPendingDelete() {
+    if (!pendingDelete) return;
+    setBusyDelete(true);
+    setError(null);
+    try {
+      if (pendingDelete.kind === 'company' && pendingDelete.item.id) {
+        await api.deleteCompany(pendingDelete.item.id);
+      } else if (pendingDelete.kind === 'driver') {
+        await api.deleteDriver(pendingDelete.item.id);
+      }
+      setPendingDelete(null);
+      showToast(t(lang, 'saved'));
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Delete failed');
+    } finally {
+      setBusyDelete(false);
+    }
   }
 
   async function setDefaultDriver(d: RideDriver) {
@@ -76,13 +97,28 @@ export function CompanyProfileTab({ lang }: Props) {
     await load();
   }
 
-  async function deleteDriver(d: RideDriver) {
-    await api.deleteDriver(d.id);
-    await load();
-  }
-
   return (
     <div className="space-y-4">
+      {pendingDelete && (
+        <ConfirmModal
+          lang={lang}
+          variant="danger"
+          busy={busyDelete}
+          title={
+            pendingDelete.kind === 'company'
+              ? t(lang, 'confirmDeleteCompanyTitle')
+              : t(lang, 'confirmDeleteDriverTitle')
+          }
+          message={
+            pendingDelete.kind === 'company'
+              ? `${pendingDelete.item.company_name} — ${t(lang, 'confirmDeleteCompanyBody')}`
+              : `${pendingDelete.item.name} — ${t(lang, 'confirmDeleteDriverBody')}`
+          }
+          confirmLabel={t(lang, 'deleteLabel')}
+          onCancel={() => setPendingDelete(null)}
+          onConfirm={() => void confirmPendingDelete()}
+        />
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap gap-2">
           <button
@@ -253,7 +289,7 @@ export function CompanyProfileTab({ lang }: Props) {
                     </button>
                     <button
                       type="button"
-                      onClick={() => deleteCompany(c)}
+                      onClick={() => setPendingDelete({ kind: 'company', item: c })}
                       className="rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-red-50 dark:hover:bg-red-950/50 p-1.5 text-slate-400 hover:text-red-600"
                     >
                       <Trash2 className="h-4 w-4" />
@@ -311,7 +347,7 @@ export function CompanyProfileTab({ lang }: Props) {
                   </button>
                   <button
                     type="button"
-                    onClick={() => deleteDriver(d)}
+                    onClick={() => setPendingDelete({ kind: 'driver', item: d })}
                     className="rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-red-50 dark:hover:bg-red-950/50 p-1.5 text-slate-400 hover:text-red-600"
                   >
                     <Trash2 className="h-4 w-4" />

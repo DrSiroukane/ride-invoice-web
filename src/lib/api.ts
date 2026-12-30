@@ -331,7 +331,7 @@ export const api = {
     return res;
   },
 
-  async getLicensedDevices(): Promise<Array<{ id: number; extra_id: string; device_name?: string; os?: string; licenses?: Array<{ id: number; license_key: string; pivot?: { status?: string } }> }>> {
+  async getLicensedDevices(): Promise<Array<{ id: number; extra_id: string; device_name?: string; os?: string; licenses?: Array<{ id: number; license_key: string; status?: string; pivot?: { status?: string } }> }>> {
     const res = await requestJson<{ data: { devices: any[] } }>('/api/license/devices');
     return res.data?.devices ?? [];
   },
@@ -339,9 +339,14 @@ export const api = {
   async suspendAndActivate(deviceToSuspendId: number, licenseId: number): Promise<void> {
     const res = await requestJson<{ status: string; message?: string }>('/api/license/suspend-and-activate', {
       method: 'POST',
-      body: JSON.stringify({ device_to_suspend_id: deviceToSuspendId, license_id: licenseId }),
+      body: JSON.stringify({ suspend_device_id: deviceToSuspendId, license_id: licenseId }),
     });
-    if (res.status !== 'license_valid' && res.status !== 'success' && res.status !== 'ok') {
+    if (
+      res.status !== 'device_replaced' &&
+      res.status !== 'license_valid' &&
+      res.status !== 'success' &&
+      res.status !== 'ok'
+    ) {
       throw new ApiError(res.message || 'Could not replace device.', 400, res.status);
     }
   },
@@ -436,10 +441,30 @@ export const api = {
     await requestJson(`/api/ride-invoice/drivers/${id}`, { method: 'DELETE' });
   },
 
-  async getClients(search = ''): Promise<InvoiceClient[]> {
-    const qs = search ? `?search=${encodeURIComponent(search)}` : '';
+  async getClients(search = '', archived: '0' | '1' | 'all' = '0'): Promise<InvoiceClient[]> {
+    const params = new URLSearchParams();
+    if (search) params.set('search', search);
+    if (archived !== '0') params.set('archived', archived);
+    const qs = params.toString() ? `?${params.toString()}` : '';
     const res = await requestJson<{ data: { clients: InvoiceClient[] } }>(`/api/ride-invoice/clients${qs}`);
     return res.data.clients;
+  },
+
+  async getClientsWithMeta(
+    search = '',
+    archived: '0' | '1' | 'all' = '0',
+  ): Promise<{ clients: InvoiceClient[]; archivedCount: number }> {
+    const params = new URLSearchParams();
+    if (search) params.set('search', search);
+    if (archived !== '0') params.set('archived', archived);
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    const res = await requestJson<{ data: { clients: InvoiceClient[]; archived_count?: number } }>(
+      `/api/ride-invoice/clients${qs}`,
+    );
+    return {
+      clients: res.data.clients,
+      archivedCount: res.data.archived_count ?? 0,
+    };
   },
 
   async createClient(payload: Partial<InvoiceClient>): Promise<InvoiceClient> {
@@ -450,8 +475,19 @@ export const api = {
     return res.data.client;
   },
 
-  async deleteClient(id: number): Promise<void> {
-    await requestJson(`/api/ride-invoice/clients/${id}`, { method: 'DELETE' });
+  async deleteClient(id: number): Promise<{ action?: 'archived' | 'deleted'; message?: string }> {
+    const res = await requestJson<{ message?: string; data?: { action?: 'archived' | 'deleted' } }>(
+      `/api/ride-invoice/clients/${id}`,
+      { method: 'DELETE' },
+    );
+    return { action: res.data?.action, message: res.message };
+  },
+
+  async restoreClient(id: number): Promise<InvoiceClient> {
+    const res = await requestJson<{ data: { client: InvoiceClient } }>(`/api/ride-invoice/clients/${id}/restore`, {
+      method: 'POST',
+    });
+    return res.data.client;
   },
 
   async getDocuments(type?: string): Promise<RideDocument[]> {
