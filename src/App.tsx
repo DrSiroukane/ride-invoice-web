@@ -32,7 +32,7 @@ interface BeforeInstallPromptEvent extends Event {
 }
 
 export default function App() {
-  const { pathname, tab, auth, navigate } = useLocationSync();
+  const { pathname, search, tab, auth, navigate } = useLocationSync();
   const [lang, setLang] = useState<UiLang>(() => (localStorage.getItem('ri_ui_lang') as UiLang) || 'fr');
   const [theme, setTheme] = useState<ThemeMode>(() => (localStorage.getItem('ri_theme') as ThemeMode) || 'system');
   const [user, setUser] = useState<User | null>(() => (getStoredToken() ? getStoredUser() : null));
@@ -113,7 +113,7 @@ export default function App() {
   useEffect(() => {
     if (user) {
       if (pathname === '/' || pathname === '/login' || pathname === '/register') {
-        navigate('/documents', true);
+        navigate('/dashboard', true);
       }
       void verifyLicense();
     }
@@ -155,7 +155,7 @@ export default function App() {
         onModeNavigate={handleAuthModeNavigate}
         onAuthenticated={(u) => {
           setUser(u);
-          navigate('/documents', true);
+          navigate('/dashboard', true);
         }}
       />
     );
@@ -274,8 +274,21 @@ export default function App() {
 
         <main className="flex-1 p-4 pb-24 md:p-6 md:pb-8 min-w-0">
           <div className="w-full max-w-5xl mx-auto">
-            {tab === 'dashboard' && <DashboardTab lang={lang} planBadge={planBadge} onNavigate={setTab} />}
-            {tab === 'documents' && <DocumentsTab lang={lang} />}
+            {tab === 'dashboard' && (
+              <DashboardTab
+                lang={lang}
+                planBadge={planBadge}
+                onNavigate={setTab}
+                onQuickCreate={(docType) => navigate(`/documents?new=${docType}`)}
+              />
+            )}
+            {tab === 'documents' && (
+              <DocumentsTab
+                lang={lang}
+                search={search}
+                onClearQuery={() => navigate('/documents', true)}
+              />
+            )}
             {tab === 'calculator' && <CalculatorTab lang={lang} onNavigate={setTab} />}
             {tab === 'clients' && <ClientsExpensesTab lang={lang} />}
             {tab === 'profile' && <CompanyProfileTab lang={lang} />}

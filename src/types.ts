@@ -25,6 +25,8 @@ export interface CompanyProfile {
   id?: number;
   is_default?: boolean;
   company_name: string;
+  logo_path?: string | null;
+  logo_url?: string | null;
   legal_form?: string | null;
   share_capital?: number | null;
   siret?: string | null;
@@ -179,18 +181,46 @@ export interface FareEstimate {
   margin_percent: number;
 }
 
+export interface UpcomingRide {
+  id: number;
+  document_number?: string | null;
+  type: RideDocument['type'];
+  status: RideDocument['status'];
+  pricing_mode: 'transfer' | 'hourly';
+  ride_date: string;
+  pickup_address?: string | null;
+  dropoff_address?: string | null;
+  passengers: number;
+  flight_number?: string | null;
+  driver_name?: string | null;
+  client_name?: string | null;
+  client_phone?: string | null;
+  total_ttc: number;
+  currency: string;
+}
+
 export interface DashboardSummary {
+  period?: {
+    date_from: string;
+    date_to: string;
+  };
+  onboarding?: {
+    has_company_profile: boolean;
+    has_documents: boolean;
+  };
   revenue: {
     total_ht: number;
     total_vat: number;
     total_ttc: number;
     collected_ttc: number;
     unpaid_ttc: number;
+    by_channel?: Record<string, { count: number; total_ht: number; total_ttc: number }>;
   };
   expenses: {
     total_ht: number;
     total_vat: number;
     total_ttc: number;
+    by_category?: Record<string, number>;
   };
   net_profit_ht: number;
   document_counts: {
@@ -199,4 +229,5 @@ export interface DashboardSummary {
     invoices: number;
     credit_notes: number;
   };
+  upcoming_rides?: UpcomingRide[];
 }

@@ -346,8 +346,12 @@ export const api = {
     }
   },
 
-  async getDashboardSummary(): Promise<DashboardSummary> {
-    const res = await requestJson<{ data: DashboardSummary }>('/api/ride-invoice/dashboard/summary');
+  async getDashboardSummary(dateFrom?: string, dateTo?: string): Promise<DashboardSummary> {
+    const params = new URLSearchParams();
+    if (dateFrom) params.set('date_from', dateFrom);
+    if (dateTo) params.set('date_to', dateTo);
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    const res = await requestJson<{ data: DashboardSummary }>(`/api/ride-invoice/dashboard/summary${qs}`);
     return res.data;
   },
 
@@ -389,6 +393,22 @@ export const api = {
 
   async deleteCompany(id: number): Promise<void> {
     await requestJson(`/api/ride-invoice/companies/${id}`, { method: 'DELETE' });
+  },
+
+  async uploadCompanyLogo(file: File, companyProfileId?: number): Promise<{ logo_path: string; logo_url: string }> {
+    const form = new FormData();
+    form.append('logo', file);
+    if (companyProfileId) form.append('company_profile_id', String(companyProfileId));
+    const resp = await fetch(`${API_BASE_URL}/api/ride-invoice/company-profile/logo`, {
+      method: 'POST',
+      headers: baseHeaders(true, false),
+      body: form,
+    });
+    const json = await resp.json().catch(() => null);
+    if (!resp.ok) {
+      throw new ApiError(json?.message || `Logo upload failed (${resp.status})`, resp.status, json?.code);
+    }
+    return json.data;
   },
 
   async getDrivers(): Promise<RideDriver[]> {
@@ -535,8 +555,12 @@ export const api = {
     }
   },
 
-  async downloadAccountingCsv(): Promise<Blob> {
-    const resp = await fetchBinaryWithRecovery(`${API_BASE_URL}/api/ride-invoice/exports/accounting`);
+  async downloadAccountingCsv(dateFrom?: string, dateTo?: string): Promise<Blob> {
+    const params = new URLSearchParams();
+    if (dateFrom) params.set('date_from', dateFrom);
+    if (dateTo) params.set('date_to', dateTo);
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    const resp = await fetchBinaryWithRecovery(`${API_BASE_URL}/api/ride-invoice/exports/accounting${qs}`);
     if (!resp.ok) throw new ApiError(`CSV export failed (${resp.status})`, resp.status);
     return resp.blob();
   },

@@ -1,8 +1,12 @@
 import { useEffect, useState } from 'react';
 import {
   Building2,
+  Calculator,
   Car,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  ImagePlus,
   Loader2,
   Pencil,
   Plus,
@@ -193,29 +197,41 @@ export function CompanyProfileTab({ lang }: Props) {
             {companies.map((c) => (
               <div key={c.id} className="ri-card p-4">
                 <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-bold text-slate-900 dark:text-white">{c.company_name}</span>
-                      {c.is_default && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 dark:bg-emerald-950 px-2 py-0.5 text-[10px] font-bold text-emerald-800 dark:text-emerald-300">
-                          <Star className="h-3 w-3 fill-emerald-600 text-emerald-600 dark:fill-emerald-400 dark:text-emerald-400" />
-                          {t(lang, 'defaultBadge')}
-                        </span>
-                      )}
-                      <span className="rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[10px] font-bold uppercase text-slate-600 dark:text-slate-300">
-                        PDF: {(c.document_language || 'fr').toUpperCase()}
-                      </span>
-                    </div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 space-x-2">
-                      {c.siret && <span>SIRET: {c.siret}</span>}
-                      {c.evtc_number && <span>· EVTC: {c.evtc_number}</span>}
-                      {c.city && <span>· {c.postal_code} {c.city}</span>}
-                    </div>
-                    {(c.driver_name || c.vehicle_name || c.vehicle_plate) && (
-                      <div className="text-xs text-slate-600 dark:text-slate-300 mt-1">
-                        {[c.driver_name, c.vehicle_name, c.vehicle_plate].filter(Boolean).join(' · ')}
-                      </div>
+                  <div className="flex items-start gap-3 min-w-0">
+                    {c.logo_url && (
+                      <img
+                        src={c.logo_url}
+                        alt={c.company_name}
+                        className="h-11 w-11 rounded-lg object-contain border border-slate-200 dark:border-slate-700 bg-white p-1 shrink-0"
+                      />
                     )}
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-slate-900 dark:text-white">{c.company_name}</span>
+                        {c.is_default && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 dark:bg-emerald-950 px-2 py-0.5 text-[10px] font-bold text-emerald-800 dark:text-emerald-300">
+                            <Star className="h-3 w-3 fill-emerald-600 text-emerald-600 dark:fill-emerald-400 dark:text-emerald-400" />
+                            {t(lang, 'defaultBadge')}
+                          </span>
+                        )}
+                        <span className="rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[10px] font-bold uppercase text-slate-600 dark:text-slate-300">
+                          PDF: {(c.document_language || 'fr').toUpperCase()}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 space-x-2">
+                        {c.siret && <span>SIRET: {c.siret}</span>}
+                        {c.evtc_number && <span>· EVTC: {c.evtc_number}</span>}
+                        {c.city && <span>· {c.postal_code} {c.city}</span>}
+                      </div>
+                      {(c.driver_name || c.vehicle_name || c.vehicle_plate) && (
+                        <div className="text-xs text-slate-600 dark:text-slate-300 mt-1">
+                          {[c.driver_name, c.vehicle_name, c.vehicle_plate].filter(Boolean).join(' · ')}
+                        </div>
+                      )}
+                      <div className="text-[11px] text-emerald-700 dark:text-emerald-400 mt-1 font-medium">
+                        {c.default_rate_per_km_ht?.toFixed(2) ?? '1.80'} €/km · {c.default_hourly_rate_ht?.toFixed(0) ?? '60'} €/h · {t(lang, 'costPerKmLabel')}: {c.vehicle_cost_per_km?.toFixed(2) ?? '0.35'} €
+                      </div>
+                    </div>
                   </div>
 
                   <div className="flex items-center gap-1 shrink-0">
@@ -339,9 +355,29 @@ function CompanyFormModal({
   const [docLang, setDocLang] = useState<DocLang>(initial.document_language || 'fr');
   const [vehicleName, setVehicleName] = useState(initial.vehicle_name || '');
   const [vehiclePlate, setVehiclePlate] = useState(initial.vehicle_plate || '');
+  const [baseFareHt, setBaseFareHt] = useState(String(initial.default_base_fare_ht ?? 10));
+  const [ratePerKmHt, setRatePerKmHt] = useState(String(initial.default_rate_per_km_ht ?? 1.8));
+  const [ratePerMinHt, setRatePerMinHt] = useState(String(initial.default_rate_per_minute_ht ?? 0.35));
+  const [hourlyRateHt, setHourlyRateHt] = useState(String(initial.default_hourly_rate_ht ?? 60));
+  const [vehicleCostPerKm, setVehicleCostPerKm] = useState(String(initial.vehicle_cost_per_km ?? 0.35));
+  const [logoUrl, setLogoUrl] = useState<string | null>(initial.logo_url ?? null);
+  const [logoFile, setLogoFile] = useState<File | null>(null);
+  const [showCostHelper, setShowCostHelper] = useState(false);
+  const [mLeasing, setMLeasing] = useState('600');
+  const [mInsurance, setMInsurance] = useState('220');
+  const [mFuel, setMFuel] = useState('450');
+  const [mMaintenance, setMMaintenance] = useState('150');
+  const [mKm, setMKm] = useState('3500');
   const [isDefault, setIsDefault] = useState(Boolean(initial.is_default));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const computedCostPerKm = (() => {
+    const km = Number(mKm) || 0;
+    if (km <= 0) return 0;
+    const total = (Number(mLeasing) || 0) + (Number(mInsurance) || 0) + (Number(mFuel) || 0) + (Number(mMaintenance) || 0);
+    return Math.round((total / km) * 100) / 100;
+  })();
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -366,13 +402,19 @@ function CompanyFormModal({
       document_language: docLang,
       vehicle_name: vehicleName.trim() || null,
       vehicle_plate: vehiclePlate.trim() || null,
+      default_base_fare_ht: Number(baseFareHt) || 0,
+      default_rate_per_km_ht: Number(ratePerKmHt) || 0,
+      default_rate_per_minute_ht: Number(ratePerMinHt) || 0,
+      default_hourly_rate_ht: Number(hourlyRateHt) || 0,
+      vehicle_cost_per_km: Number(vehicleCostPerKm) || 0,
       is_default: isDefault,
     };
     try {
-      if (initial.id) {
-        await api.updateCompany(initial.id, payload);
-      } else {
-        await api.createCompany(payload);
+      const saved = initial.id
+        ? await api.updateCompany(initial.id, payload)
+        : await api.createCompany(payload);
+      if (logoFile && saved.id) {
+        await api.uploadCompanyLogo(logoFile, saved.id);
       }
       await onSaved();
     } catch (err) {
@@ -395,6 +437,35 @@ function CompanyFormModal({
         </div>
 
         <form onSubmit={submit} className="space-y-3">
+          {/* Company Logo Upload */}
+          <div className="flex items-center gap-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-3">
+            {logoUrl ? (
+              <img src={logoUrl} alt="Logo" className="h-12 w-12 rounded-lg object-contain bg-white p-1 border border-slate-200" />
+            ) : (
+              <div className="h-12 w-12 rounded-lg bg-slate-200 dark:bg-slate-700 flex items-center justify-center text-slate-400">
+                <ImagePlus className="h-5 w-5" />
+              </div>
+            )}
+            <div className="flex-1 min-w-0">
+              <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">{t(lang, 'companyLogo')}</div>
+              <label className="mt-1 inline-flex items-center gap-1.5 cursor-pointer text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline">
+                <ImagePlus className="h-3.5 w-3.5" />
+                {t(lang, 'uploadLogo')}
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (!f) return;
+                    setLogoFile(f);
+                    setLogoUrl(URL.createObjectURL(f));
+                  }}
+                />
+              </label>
+            </div>
+          </div>
+
           <input type="text" required placeholder={t(lang, 'companyName')} value={companyName} onChange={(e) => setCompanyName(e.target.value)} className="ri-input" />
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <input type="text" placeholder={t(lang, 'legalForm')} value={legalForm} onChange={(e) => setLegalForm(e.target.value)} className="ri-input" />
@@ -415,6 +486,82 @@ function CompanyFormModal({
             <input type="tel" placeholder={t(lang, 'driverPhone')} value={phone} onChange={(e) => setPhone(e.target.value)} className="ri-input" />
             <input type="text" placeholder={t(lang, 'vehicleType')} value={vehicleName} onChange={(e) => setVehicleName(e.target.value)} className="ri-input" />
             <input type="text" placeholder={t(lang, 'vehiclePlate')} value={vehiclePlate} onChange={(e) => setVehiclePlate(e.target.value)} className="ri-input uppercase" />
+          </div>
+
+          {/* Default Rates & Real Cost-Per-Km Section (UpDrive profitability setup) */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-700 p-3 space-y-2.5">
+            <div className="text-xs font-bold text-slate-700 dark:text-slate-200">{t(lang, 'ratesAndCostSection')}</div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              <div>
+                <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-0.5">{t(lang, 'baseFareHt')}</label>
+                <input type="number" step="0.5" min="0" value={baseFareHt} onChange={(e) => setBaseFareHt(e.target.value)} className="ri-input py-1.5 text-xs" />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-0.5">{t(lang, 'ratePerKmHt')}</label>
+                <input type="number" step="0.1" min="0" value={ratePerKmHt} onChange={(e) => setRatePerKmHt(e.target.value)} className="ri-input py-1.5 text-xs" />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-0.5">{t(lang, 'ratePerMinHt')}</label>
+                <input type="number" step="0.05" min="0" value={ratePerMinHt} onChange={(e) => setRatePerMinHt(e.target.value)} className="ri-input py-1.5 text-xs" />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-0.5">{t(lang, 'hourlyRateHt')}</label>
+                <input type="number" step="1" min="0" value={hourlyRateHt} onChange={(e) => setHourlyRateHt(e.target.value)} className="ri-input py-1.5 text-xs" />
+              </div>
+              <div className="col-span-2 sm:col-span-2">
+                <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-0.5">{t(lang, 'costPerKmLabel')}</label>
+                <input type="number" step="0.01" min="0" value={vehicleCostPerKm} onChange={(e) => setVehicleCostPerKm(e.target.value)} className="ri-input py-1.5 text-xs font-semibold" />
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowCostHelper((v) => !v)}
+              className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
+            >
+              <Calculator className="h-3.5 w-3.5" />
+              {t(lang, 'costHelperToggle')}
+              {showCostHelper ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+            </button>
+
+            {showCostHelper && (
+              <div className="rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 p-2.5 space-y-2">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[10px] text-slate-600 dark:text-slate-300">{t(lang, 'monthlyLeasing')}</label>
+                    <input type="number" min="0" value={mLeasing} onChange={(e) => setMLeasing(e.target.value)} className="ri-input py-1 text-xs" />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-slate-600 dark:text-slate-300">{t(lang, 'monthlyInsurance')}</label>
+                    <input type="number" min="0" value={mInsurance} onChange={(e) => setMInsurance(e.target.value)} className="ri-input py-1 text-xs" />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-slate-600 dark:text-slate-300">{t(lang, 'monthlyFuel')}</label>
+                    <input type="number" min="0" value={mFuel} onChange={(e) => setMFuel(e.target.value)} className="ri-input py-1 text-xs" />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-slate-600 dark:text-slate-300">{t(lang, 'monthlyMaintenance')}</label>
+                    <input type="number" min="0" value={mMaintenance} onChange={(e) => setMMaintenance(e.target.value)} className="ri-input py-1 text-xs" />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-slate-600 dark:text-slate-300">{t(lang, 'monthlyKm')}</label>
+                    <input type="number" min="100" value={mKm} onChange={(e) => setMKm(e.target.value)} className="ri-input py-1 text-xs" />
+                  </div>
+                  <div className="flex items-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVehicleCostPerKm(computedCostPerKm.toFixed(2));
+                        setShowCostHelper(false);
+                      }}
+                      className="w-full rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white py-1.5 px-2 text-[11px] font-bold"
+                    >
+                      {t(lang, 'applyCostPerKm')}: {computedCostPerKm.toFixed(2)} €
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">

@@ -20,7 +20,7 @@ export function navigateTo(path: string, replace = false): void {
 
 export function parseTabFromPath(pathname: string): AppTab {
   const segment = pathname.replace(/^\/+|\/+$/g, '').split('/')[0] as AppTab;
-  return VALID_TABS.includes(segment) ? segment : 'documents';
+  return VALID_TABS.includes(segment) ? segment : 'dashboard';
 }
 
 export function parseAuthFromLocation(pathname: string, search: string): {
