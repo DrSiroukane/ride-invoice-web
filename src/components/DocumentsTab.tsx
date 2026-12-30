@@ -395,7 +395,7 @@ export function DocumentsTab({ lang, search = '', onClearQuery }: Props) {
                       <span className="font-bold text-slate-900 dark:text-white group-hover:text-emerald-700 dark:group-hover:text-emerald-400">
                         {doc.document_number || `DRAFT #${doc.id}`}
                       </span>
-                      <span className="rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[10px] font-bold uppercase text-slate-700 dark:text-slate-300">
+                      <span className="whitespace-nowrap rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[10px] font-bold uppercase text-slate-700 dark:text-slate-300">
                         {doc.type.replace('_', ' ')} · {doc.status}
                         {doc.document_language ? ` · ${doc.document_language}` : ''}
                       </span>
@@ -580,7 +580,7 @@ function CreateDocumentModal({
   onClose: () => void;
   onCreated: () => Promise<void>;
 }) {
-  const localNow = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  const localNow = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString();
   const defaultCompany = companies.find((c) => c.is_default) || companies[0];
   const defaultDriver = drivers.find((d) => d.is_default) || drivers[0];
 
@@ -595,7 +595,8 @@ function CreateDocumentModal({
   const [clientId, setClientId] = useState<string>('');
   const [clientName, setClientName] = useState('');
   const [clientPhone, setClientPhone] = useState('');
-  const [rideDate, setRideDate] = useState(localNow);
+  const [rideDatePart, setRideDatePart] = useState(localNow.slice(0, 10));
+  const [rideTimePart, setRideTimePart] = useState(localNow.slice(11, 16));
   const [pickup, setPickup] = useState('');
   const [dropoff, setDropoff] = useState('');
   const [pickupPlace, setPickupPlace] = useState<GeoPlace | null>(null);
@@ -683,7 +684,7 @@ function CreateDocumentModal({
         client_name: !clientId ? clientName.trim() || null : null,
         client_phone: !clientId ? clientPhone.trim() || null : null,
         pricing_mode: pricingMode,
-        ride_date: rideDate ? rideDate.replace('T', ' ') : null,
+        ride_date: rideDatePart ? `${rideDatePart} ${rideTimePart || '00:00'}` : null,
         pickup_address: pickup.trim() || null,
         dropoff_address: dropoff.trim() || null,
         distance_km: distanceKm,
@@ -751,9 +752,9 @@ function CreateDocumentModal({
                 key={val}
                 type="button"
                 onClick={() => setPricingMode(val)}
-                className={`rounded-lg py-1.5 text-xs font-semibold border ${
+                className={`rounded-lg py-1.5 text-xs font-semibold border transition ${
                   pricingMode === val
-                    ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 border-slate-900 dark:border-slate-100'
+                    ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 border-emerald-500'
                     : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
                 }`}
               >
@@ -809,14 +810,69 @@ function CreateDocumentModal({
 
           {!clientId && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <input type="text" placeholder={t(lang, 'clientName')} value={clientName} onChange={(e) => setClientName(e.target.value)} className="ri-input" />
-              <input type="tel" placeholder={t(lang, 'clientPhone')} value={clientPhone} onChange={(e) => setClientPhone(e.target.value)} className="ri-input" />
+              <input
+                type="text"
+                name="walkin_client_label"
+                autoComplete="off"
+                data-lpignore="true"
+                placeholder={t(lang, 'clientName')}
+                value={clientName}
+                onChange={(e) => setClientName(e.target.value)}
+                className="ri-input"
+              />
+              <input
+                type="tel"
+                name="walkin_client_phone"
+                autoComplete="off"
+                data-lpignore="true"
+                placeholder={t(lang, 'clientPhone')}
+                value={clientPhone}
+                onChange={(e) => setClientPhone(e.target.value)}
+                className="ri-input"
+              />
             </div>
           )}
 
           <div>
-            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">{t(lang, 'pickupDateTime')}</label>
-            <input type="datetime-local" value={rideDate} onChange={(e) => setRideDate(e.target.value)} className="ri-input" />
+            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+              {t(lang, 'pickupDateTime')}
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <span className="sr-only">{t(lang, 'pickupDate')}</span>
+                <input
+                  type="date"
+                  aria-label={t(lang, 'pickupDate')}
+                  value={rideDatePart}
+                  onChange={(e) => setRideDatePart(e.target.value)}
+                  onClick={(e) => {
+                    try {
+                      (e.currentTarget as HTMLInputElement).showPicker?.();
+                    } catch {
+                      // Browser doesn't support showPicker or requires direct icon click
+                    }
+                  }}
+                  className="ri-input cursor-pointer"
+                />
+              </div>
+              <div>
+                <span className="sr-only">{t(lang, 'pickupTime')}</span>
+                <input
+                  type="time"
+                  aria-label={t(lang, 'pickupTime')}
+                  value={rideTimePart}
+                  onChange={(e) => setRideTimePart(e.target.value)}
+                  onClick={(e) => {
+                    try {
+                      (e.currentTarget as HTMLInputElement).showPicker?.();
+                    } catch {
+                      // Ignore unsupported showPicker
+                    }
+                  }}
+                  className="ri-input cursor-pointer"
+                />
+              </div>
+            </div>
           </div>
 
           <AddressAutocompleteInput
@@ -851,8 +907,14 @@ function CreateDocumentModal({
           )}
 
           <div className="grid grid-cols-2 gap-2">
-            <input type="number" min={1} placeholder={t(lang, 'passengers')} value={passengers} onChange={(e) => setPassengers(e.target.value)} className="ri-input" />
-            <input type="text" placeholder={t(lang, 'flightNumber')} value={flightNumber} onChange={(e) => setFlightNumber(e.target.value)} className="ri-input" />
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">{t(lang, 'passengers')}</label>
+              <input type="number" min={1} placeholder={t(lang, 'passengers')} value={passengers} onChange={(e) => setPassengers(e.target.value)} className="ri-input" />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">{t(lang, 'flightNumber')}</label>
+              <input type="text" autoComplete="off" placeholder="AF7640…" value={flightNumber} onChange={(e) => setFlightNumber(e.target.value)} className="ri-input" />
+            </div>
           </div>
 
           {!isOrderForm && (

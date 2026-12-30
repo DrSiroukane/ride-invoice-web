@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, KeyRound, Loader2, LogOut, Smartphone } from 'lucide-react';
-import { ApiError, api, getDeviceId } from '../lib/api';
+import { ApiError, api, formatDeviceLabel, getDeviceId } from '../lib/api';
 import { t } from '../lib/i18n';
 import type { LicenseStatusData, UiLang } from '../types';
 
@@ -220,7 +220,7 @@ export function LicenseGateView({
                     >
                       <div className="min-w-0">
                         <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
-                          {d.device_name || d.extra_id}
+                          {formatDeviceLabel(d.device_name, d.extra_id)}
                         </div>
                         <div className="text-[11px] text-slate-400">{d.os || 'device'}</div>
                       </div>

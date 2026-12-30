@@ -245,8 +245,8 @@ export function ClientsExpensesTab({ lang }: Props) {
         <div className="space-y-4">
           {clientView === 'active' && (
             <form onSubmit={addClient} className="ri-card p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <input type="text" required placeholder={t(lang, 'clientName')} value={cName} onChange={(e) => setCName(e.target.value)} className="ri-input" />
-              <input type="tel" placeholder={t(lang, 'clientPhone')} value={cPhone} onChange={(e) => setCPhone(e.target.value)} className="ri-input" />
+              <input type="text" required autoComplete="off" placeholder={t(lang, 'clientName')} value={cName} onChange={(e) => setCName(e.target.value)} className="ri-input" />
+              <input type="tel" autoComplete="off" placeholder={t(lang, 'clientPhone')} value={cPhone} onChange={(e) => setCPhone(e.target.value)} className="ri-input" />
               <input type="email" placeholder={t(lang, 'email')} value={cEmail} onChange={(e) => setCEmail(e.target.value)} className="ri-input" />
               <input type="text" placeholder={t(lang, 'companyName')} value={cCompany} onChange={(e) => setCCompany(e.target.value)} className="ri-input" />
               <button
@@ -331,7 +331,17 @@ export function ClientsExpensesTab({ lang }: Props) {
               <option value="platform_fee">Commission plateforme</option>
               <option value="other">Autre / Other</option>
             </select>
-            <input type="date" value={eDate} onChange={(e) => setEDate(e.target.value)} className="ri-input" />
+            <input
+              type="date"
+              value={eDate}
+              onChange={(e) => setEDate(e.target.value)}
+              onClick={(e) => {
+                try {
+                  (e.currentTarget as HTMLInputElement).showPicker?.();
+                } catch {}
+              }}
+              className="ri-input cursor-pointer"
+            />
             <input type="text" placeholder="Vendor (TotalEnergies…)" value={eVendor} onChange={(e) => setEVendor(e.target.value)} className="sm:col-span-2 ri-input" />
             <input type="number" step="0.01" required placeholder="Amount HT (€)" value={eAmountHt} onChange={(e) => setEAmountHt(e.target.value)} className="ri-input" />
             <input type="number" step="0.01" placeholder="VAT / TVA (€)" value={eVat} onChange={(e) => setEVat(e.target.value)} className="ri-input" />

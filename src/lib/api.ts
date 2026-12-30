@@ -51,6 +51,31 @@ export function isWithinOfflineLicenseGrace(): boolean {
   return elapsed >= 0 && elapsed < maxAgeMs;
 }
 
+export function formatDeviceLabel(rawName?: string | null, fallbackId?: string): string {
+  const raw = (rawName || '').trim();
+  if (!raw) return fallbackId || 'Device';
+  if (!raw.startsWith('Mozilla/')) return raw;
+
+  const browser =
+    /Edg\//i.test(raw) ? 'Edge' :
+    /Firefox\//i.test(raw) ? 'Firefox' :
+    /Chrome\//i.test(raw) ? 'Chrome' :
+    /Safari\//i.test(raw) ? 'Safari' : 'Browser';
+
+  const os =
+    /Android/i.test(raw) ? 'Android' :
+    /iPhone|iPad|iPod/i.test(raw) ? 'iOS' :
+    /Windows/i.test(raw) ? 'Windows' :
+    /Mac OS X/i.test(raw) ? 'macOS' :
+    /Linux/i.test(raw) ? 'Linux' : 'Web';
+
+  return `${browser} · ${os}`;
+}
+
+function getFriendlyBrowserDeviceName(): string {
+  return formatDeviceLabel(navigator.userAgent, 'Web Browser');
+}
+
 export function getDeviceId(): string {
   let id = localStorage.getItem(DEVICE_KEY);
   if (!id) {
@@ -124,7 +149,7 @@ async function ensureDeviceRegistered(): Promise<void> {
         body: JSON.stringify({
           extra_id: getDeviceId(),
           brand: 'Web',
-          device_name: navigator.userAgent.slice(0, 80),
+          device_name: getFriendlyBrowserDeviceName(),
           os: 'web',
         }),
       },
