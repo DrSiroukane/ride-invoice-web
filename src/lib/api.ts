@@ -652,23 +652,43 @@ export const api = {
     return res.data.client;
   },
 
-  async getDocuments(type?: string): Promise<RideDocument[]> {
-    const qs = type ? `?type=${encodeURIComponent(type)}` : '';
+  async getDocumentsWithMeta(
+    type?: string,
+    archived: '0' | '1' = '0',
+  ): Promise<{ documents: RideDocument[]; archivedCount: number }> {
+    const params = new URLSearchParams();
+    if (type) params.set('type', type);
+    params.set('archived', archived);
+    const qs = `?${params.toString()}`;
     try {
-      const res = await requestJson<{ data: { documents: RideDocument[] } }>(`/api/ride-invoice/documents${qs}`);
-      if (!type) {
+      const res = await requestJson<{ data: { documents: RideDocument[]; archived_count?: number } }>(
+        `/api/ride-invoice/documents${qs}`,
+      );
+      if (!type && archived === '0') {
         await offlineDb.setSnapshot('documents', res.data.documents);
       }
-      const merged = await mergePendingIntoList('document', res.data.documents);
-      return type ? merged.filter((d) => d.type === type) : merged;
+      const list = archived === '0' ? await mergePendingIntoList('document', res.data.documents) : res.data.documents;
+      return {
+        documents: type ? list.filter((d) => d.type === type) : list,
+        archivedCount: res.data.archived_count ?? 0,
+      };
     } catch (err) {
       if (isNetworkFailure(err)) {
         const cached = (await offlineDb.getSnapshot<RideDocument[]>('documents')) ?? [];
-        const merged = await mergePendingIntoList('document', cached);
-        return type ? merged.filter((d) => d.type === type) : merged;
+        const merged = archived === '0' ? await mergePendingIntoList('document', cached) : [];
+        const filtered = merged.filter((d) => (archived === '1' ? d.status === 'cancelled' : d.status !== 'cancelled'));
+        return {
+          documents: type ? filtered.filter((d) => d.type === type) : filtered,
+          archivedCount: cached.filter((d) => d.status === 'cancelled').length,
+        };
       }
       throw err;
     }
+  },
+
+  async getDocuments(type?: string): Promise<RideDocument[]> {
+    const res = await this.getDocumentsWithMeta(type, '0');
+    return res.documents;
   },
 
   async createDocument(payload: {
@@ -753,6 +773,56 @@ export const api = {
     }
   },
 
+  async updateDocument(
+    id: number,
+    payload: {
+      company_profile_id?: number | null;
+      client_id?: number | null;
+      driver_id?: number | null;
+      client_name?: string | null;
+      client_phone?: string | null;
+      pricing_mode?: 'transfer' | 'hourly';
+      ride_date?: string | null;
+      pickup_address?: string | null;
+      dropoff_address?: string | null;
+      distance_km?: number | null;
+      duration_minutes?: number | null;
+      passengers?: number;
+      flight_number?: string | null;
+      driver_name?: string | null;
+      driver_phone?: string | null;
+      vehicle_label?: string | null;
+      vehicle_plate?: string | null;
+      document_language?: 'fr' | 'en' | null;
+      notes?: string | null;
+      items?: RideDocumentItem[];
+    },
+  ): Promise<RideDocument> {
+    const res = await requestJson<{ data: { document: RideDocument } }>(`/api/ride-invoice/documents/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+    return res.data.document;
+  },
+
+  async deleteDocument(id: number): Promise<void> {
+    await requestJson(`/api/ride-invoice/documents/${id}`, { method: 'DELETE' });
+  },
+
+  async duplicateDocument(id: number): Promise<RideDocument> {
+    const res = await requestJson<{ data: { document: RideDocument } }>(`/api/ride-invoice/documents/${id}/duplicate`, {
+      method: 'POST',
+    });
+    return res.data.document;
+  },
+
+  async cancelDocument(id: number): Promise<RideDocument> {
+    const res = await requestJson<{ data: { document: RideDocument } }>(`/api/ride-invoice/documents/${id}/cancel`, {
+      method: 'POST',
+    });
+    return res.data.document;
+  },
+
   async issueDocument(id: number): Promise<RideDocument> {
     if (id < 0) {
       // Offline provisional Bon de commande — will auto-issue when synced online
@@ -792,6 +862,27 @@ export const api = {
 
   async revokeShare(id: number): Promise<void> {
     await requestJson(`/api/ride-invoice/documents/${id}/share`, { method: 'DELETE' });
+  },
+
+  async fetchDocumentHtml(id: number): Promise<string> {
+    const cacheKey = new Request(`${API_BASE_URL}/api/ride-invoice/documents/${id}/html`);
+    try {
+      const resp = await fetchBinaryWithRecovery(cacheKey.url);
+      if (!resp.ok) throw new ApiError(`Preview error (${resp.status})`, resp.status);
+      const html = await resp.text();
+      if ('caches' in window) {
+        const cache = await caches.open(PDF_CACHE_NAME);
+        await cache.put(cacheKey, new Response(html, { headers: { 'Content-Type': 'text/html; charset=UTF-8' } }));
+      }
+      return html;
+    } catch (err) {
+      if ('caches' in window) {
+        const cache = await caches.open(PDF_CACHE_NAME);
+        const cached = await cache.match(cacheKey);
+        if (cached) return await cached.text();
+      }
+      throw err;
+    }
   },
 
   /**

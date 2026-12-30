@@ -16,12 +16,13 @@ import {
 import { api } from '../lib/api';
 import { t } from '../lib/i18n';
 import { calculateDrivingRoute, type GeoPlace } from '../lib/routing';
-import type { CompanyProfile, FareEstimate, RideDocument, UiLang } from '../types';
+import type { CompanyProfile, DocumentDraftPrefill, FareEstimate, RideDocument, UiLang } from '../types';
 import { AddressAutocompleteInput } from './AddressAutocompleteInput';
 
 interface Props {
   lang: UiLang;
   onNavigate?: (tab: 'documents') => void;
+  onCreateDocumentPrefill?: (prefill: DocumentDraftPrefill) => void;
 }
 
 const QUICK_HOURS = [1, 2, 3, 4, 6, 8];
@@ -32,7 +33,7 @@ const QUICK_SURCHARGES = [
   { pct: 30, key: 'surchargeVip' as const },
 ];
 
-export function CalculatorTab({ lang, onNavigate }: Props) {
+export function CalculatorTab({ lang, onNavigate, onCreateDocumentPrefill }: Props) {
   const [companies, setCompanies] = useState<CompanyProfile[]>([]);
   const [companyId, setCompanyId] = useState<number | ''>('');
 
@@ -164,7 +165,6 @@ export function CalculatorTab({ lang, onNavigate }: Props) {
 
   async function createDocumentFromEstimate(docType: 'quote' | 'order_form' | 'invoice') {
     if (!estimate) return;
-    setCreatingType(docType);
     setError(null);
 
     const routeLabel =
@@ -180,24 +180,34 @@ export function CalculatorTab({ lang, onNavigate }: Props) {
     const surchargeNote =
       (estimate.surcharge_percent ?? 0) > 0 ? ` · Majoration +${estimate.surcharge_percent}%` : '';
 
+    const prefill: DocumentDraftPrefill = {
+      type: docType,
+      company_profile_id: companyId ? Number(companyId) : null,
+      pricing_mode: estimate.pricing_mode,
+      pickup_address: pickupText.trim() || null,
+      dropoff_address: dropoffText.trim() || null,
+      distance_km: estimate.effective_distance_km ?? (Number(distance) || null),
+      duration_minutes: estimate.effective_duration_minutes ?? (Number(duration) || null),
+      items: [
+        {
+          description: `${modeTitle} — ${routeLabel}${surchargeNote}`,
+          quantity: 1,
+          unit_price_ht: estimate.subtotal_ht,
+          vat_rate: estimate.vat_rate,
+        },
+      ],
+    };
+
+    // Preferred Up-Drive flow: open the pre-filled Document Editor so the driver
+    // can assign the Client, pickup date/time, driver & notes before saving/validating.
+    if (onCreateDocumentPrefill) {
+      onCreateDocumentPrefill(prefill);
+      return;
+    }
+
+    setCreatingType(docType);
     try {
-      await api.createDocument({
-        type: docType,
-        company_profile_id: companyId ? Number(companyId) : null,
-        pricing_mode: estimate.pricing_mode,
-        pickup_address: pickupText.trim() || null,
-        dropoff_address: dropoffText.trim() || null,
-        distance_km: estimate.effective_distance_km ?? (Number(distance) || null),
-        duration_minutes: estimate.effective_duration_minutes ?? (Number(duration) || null),
-        items: [
-          {
-            description: `${modeTitle} — ${routeLabel}${surchargeNote}`,
-            quantity: 1,
-            unit_price_ht: estimate.subtotal_ht,
-            vat_rate: estimate.vat_rate,
-          },
-        ],
-      });
+      await api.createDocument(prefill);
       setToast(t(lang, 'saved'));
       setTimeout(() => {
         setToast(null);

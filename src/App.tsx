@@ -38,7 +38,7 @@ import {
 } from './lib/offlineSecurity';
 import { subscribeOutbox } from './lib/offlineSync';
 import { useLocationSync, type AppTab, type AuthMode } from './lib/router';
-import type { LicenseStatusData, UiLang, User } from './types';
+import type { DocumentDraftPrefill, LicenseStatusData, UiLang, User } from './types';
 import { AppLockScreen } from './components/AppLockScreen';
 import { AuthView } from './components/AuthView';
 import { LicenseGateView } from './components/LicenseGateView';
@@ -80,6 +80,7 @@ export default function App() {
   const [activeReminderStage, setActiveReminderStage] = useState<OfflineReminderStage | null>(null);
   const [checkingReconnect, setCheckingReconnect] = useState(false);
   const [reconnectNotice, setReconnectNotice] = useState<string | null>(null);
+  const [draftPrefill, setDraftPrefill] = useState<DocumentDraftPrefill | null>(null);
   const lastLeaseRefreshAtRef = useRef<number>(0);
 
   const setTab = (next: Tab) => navigate(`/${next}`);
@@ -664,10 +665,21 @@ export default function App() {
               <DocumentsTab
                 lang={lang}
                 search={search}
+                prefill={draftPrefill}
+                onConsumePrefill={() => setDraftPrefill(null)}
                 onClearQuery={() => navigate('/documents', true)}
               />
             )}
-            {tab === 'calculator' && <CalculatorTab lang={lang} onNavigate={setTab} />}
+            {tab === 'calculator' && (
+              <CalculatorTab
+                lang={lang}
+                onNavigate={setTab}
+                onCreateDocumentPrefill={(p) => {
+                  setDraftPrefill(p);
+                  navigate('/documents');
+                }}
+              />
+            )}
             {tab === 'clients' && <ClientsExpensesTab lang={lang} />}
             {tab === 'profile' && <CompanyProfileTab lang={lang} />}
             {tab === 'account' && (

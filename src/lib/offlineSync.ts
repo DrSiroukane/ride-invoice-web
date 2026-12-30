@@ -179,35 +179,29 @@ export function estimateFareOffline(
   };
 }
 
-/**
- * Generates a clean provisional printable HTML view for an offline Bon de commande
- * so drivers can show a compliant booking voucher during roadside inspection even with zero signal.
- */
-export function openOfflineBonPrintView(doc: RideDocument, company?: CompanyProfile | null): void {
+export function buildOfflineBonHtml(doc: RideDocument, company?: CompanyProfile | null): string {
   const esc = (v?: string | number | null) =>
     String(v ?? '')
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;');
 
-  const html = `<!doctype html>
+  return `<!doctype html>
 <html lang="fr">
 <head>
   <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>BON PROVISOIRE (HORS LIGNE)</title>
   <style>
-    body { font-family: Arial, sans-serif; color: #111827; max-width: 720px; margin: 28px auto; padding: 0 20px; font-size: 13px; line-height: 1.5; }
-    .banner { background: #fef3c7; border: 1px solid #f59e0b; color: #92400e; padding: 10px 14px; border-radius: 8px; font-weight: 700; text-align: center; margin-bottom: 20px; }
-    h1 { color: #059669; font-size: 16px; text-align: center; margin-bottom: 22px; }
-    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 20px; }
+    body { font-family: Arial, sans-serif; color: #111827; max-width: 720px; margin: 20px auto; padding: 0 16px; font-size: 13px; line-height: 1.5; background: #fff; }
+    .banner { background: #fef3c7; border: 1px solid #f59e0b; color: #92400e; padding: 10px 14px; border-radius: 8px; font-weight: 700; text-align: center; margin-bottom: 18px; }
+    h1 { color: #059669; font-size: 16px; text-align: center; margin-bottom: 18px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 16px; }
     h2 { color: #059669; font-size: 12px; text-transform: uppercase; margin: 0 0 8px 0; }
     .box { border: 1px solid #e5e7eb; border-radius: 8px; padding: 12px; }
-    .print-btn { display: inline-block; margin-bottom: 16px; padding: 8px 16px; background: #059669; color: #fff; border: none; border-radius: 8px; font-weight: 700; cursor: pointer; }
-    @media print { .print-btn { display: none; } }
   </style>
 </head>
 <body>
-  <button class="print-btn" onclick="window.print()">Imprimer / Enregistrer PDF</button>
   <div class="banner">BON DE COMMANDE PROVISOIRE — CRÉÉ HORS LIGNE (En attente de numérotation serveur)</div>
   <h1>${esc(doc.document_number || 'HORS-LIGNE')}</h1>
   <div class="grid">
@@ -235,7 +229,14 @@ export function openOfflineBonPrintView(doc: RideDocument, company?: CompanyProf
   </div>
 </body>
 </html>`;
+}
 
+/**
+ * Generates a clean provisional printable HTML view for an offline Bon de commande
+ * so drivers can show a compliant booking voucher during roadside inspection even with zero signal.
+ */
+export function openOfflineBonPrintView(doc: RideDocument, company?: CompanyProfile | null): void {
+  const html = buildOfflineBonHtml(doc, company);
   const w = window.open('', '_blank');
   if (w) {
     w.document.open();

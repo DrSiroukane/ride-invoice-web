@@ -57,7 +57,7 @@ export function DashboardTab({ lang, planBadge, onNavigate, onQuickCreate }: Pro
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [busyPdfId, setBusyPdfId] = useState<number | null>(null);
-  const [preview, setPreview] = useState<{ blob: Blob; filename: string; title: string } | null>(null);
+  const [preview, setPreview] = useState<{ id: number; base: string; html: string; title: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const range = useMemo(() => getPeriodRange(period), [period]);
@@ -100,8 +100,8 @@ export function DashboardTab({ lang, planBadge, onNavigate, onQuickCreate }: Pro
     setError(null);
     try {
       const base = ride.document_number || `${ride.type}_${ride.id}`;
-      const { blob, filename } = await api.fetchDocumentPdf(ride.id, base);
-      setPreview({ blob, filename, title: ride.document_number || `${ride.type.toUpperCase()} #${ride.id}` });
+      const html = await api.fetchDocumentHtml(ride.id);
+      setPreview({ id: ride.id, base, html, title: ride.document_number || `${ride.type.toUpperCase()} #${ride.id}` });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'PDF preview failed');
     } finally {
@@ -123,9 +123,9 @@ export function DashboardTab({ lang, planBadge, onNavigate, onQuickCreate }: Pro
       {preview && (
         <PdfPreviewModal
           lang={lang}
-          blob={preview.blob}
-          filename={preview.filename}
+          html={preview.html}
           title={preview.title}
+          onFetchPdf={() => api.fetchDocumentPdf(preview.id, preview.base)}
           onClose={() => setPreview(null)}
         />
       )}

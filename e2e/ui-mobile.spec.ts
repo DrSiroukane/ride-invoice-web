@@ -335,13 +335,19 @@ async function installApiMocks(page: Page, state: MockState) {
 
     if (path === '/api/ride-invoice/documents' && method === 'GET') {
       const filterType = url.searchParams.get('type');
-      const filtered = filterType ? documents.filter((d) => d.type === filterType) : documents;
-      return ok({ documents: filtered });
+      const archivedParam = url.searchParams.get('archived') || '0';
+      const archivedCount = documents.filter((d) => d.status === 'cancelled').length;
+      let filtered = documents.filter((d) =>
+        archivedParam === '1' ? d.status === 'cancelled' : d.status !== 'cancelled',
+      );
+      if (filterType) filtered = filtered.filter((d) => d.type === filterType);
+      return ok({ documents: filtered, archived_count: archivedCount });
     }
 
     if (path === '/api/ride-invoice/documents' && method === 'POST') {
       const body = req.postDataJSON();
       state.createdDocuments.push(body);
+      const selectedClient = body.client_id ? clients.find((c) => c.id === Number(body.client_id)) : null;
       const created = {
         id: 600 + state.createdDocuments.length,
         type: body.type,
@@ -354,15 +360,75 @@ async function installApiMocks(page: Page, state: MockState) {
         passengers: body.passengers || 1,
         flight_number: body.flight_number || null,
         revenue_channel: 'direct',
-        subtotal_ht: 100,
+        subtotal_ht: body.items?.[0]?.unit_price_ht ?? 100,
         vat_amount: 10,
-        total_ttc: 110,
+        total_ttc: (body.items?.[0]?.unit_price_ht ?? 100) * 1.1,
         currency: 'EUR',
-        client_snapshot: { name: body.client_name || 'Client' },
+        client: selectedClient || null,
+        client_snapshot: !selectedClient && body.client_name ? { name: body.client_name, phone: body.client_phone || null } : null,
+        notes: body.notes || null,
         items: body.items || [],
       };
       documents = [created as any, ...documents];
       return ok({ document: created }, 'Document created.', 'success', 201);
+    }
+
+    if (/^\/api\/ride-invoice\/documents\/\d+$/.test(path) && method === 'PUT') {
+      const id = Number(path.split('/').pop());
+      const body = req.postDataJSON();
+      const selectedClient = body.client_id ? clients.find((c) => c.id === Number(body.client_id)) : null;
+      documents = documents.map((d) =>
+        d.id === id
+          ? {
+              ...d,
+              ...body,
+              client: selectedClient || null,
+              client_snapshot: !selectedClient && body.client_name ? { name: body.client_name, phone: body.client_phone || null } : null,
+            }
+          : d,
+      );
+      const updated = documents.find((d) => d.id === id);
+      return ok({ document: updated }, 'Document draft updated.');
+    }
+
+    if (/^\/api\/ride-invoice\/documents\/\d+$/.test(path) && method === 'DELETE') {
+      const id = Number(path.split('/').pop());
+      documents = documents.filter((d) => d.id !== id);
+      return ok(null, 'Draft deleted.');
+    }
+
+    if (path.endsWith('/duplicate') && method === 'POST') {
+      const parts = path.split('/');
+      const id = Number(parts[parts.length - 2]);
+      const source = documents.find((d) => d.id === id);
+      const copy = {
+        ...(source || {}),
+        id: 700 + documents.length,
+        status: 'draft',
+        document_number: null,
+      };
+      documents = [copy as any, ...documents];
+      return ok({ document: copy }, 'Document duplicated as draft.', 'success', 201);
+    }
+
+    if (path.endsWith('/cancel') && method === 'POST') {
+      const parts = path.split('/');
+      const id = Number(parts[parts.length - 2]);
+      documents = documents.map((d) => (d.id === id ? { ...d, status: 'cancelled' } : d));
+      return ok({ document: documents.find((d) => d.id === id) }, 'Document cancelled.');
+    }
+
+    if (path.endsWith('/html') && method === 'GET') {
+      const parts = path.split('/');
+      const id = Number(parts[parts.length - 2]);
+      const doc = documents.find((d) => d.id === id);
+      const label = doc?.document_number || `BROUILLON #${id}`;
+      const cname = doc?.client?.name || doc?.client_snapshot?.name || 'Passager';
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/html; charset=UTF-8',
+        body: `<!doctype html><html><body><h1>${label}</h1><p>Client: ${cname}</p></body></html>`,
+      });
     }
 
     if (path.endsWith('/issue') && method === 'POST') {
@@ -556,5 +622,77 @@ test.describe('Ride Invoice PWA — E2E & Mobile/Desktop UI Layout Audit', () =>
     await page.getByRole('button', { name: 'العربية' }).click();
     await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
     await assertNoHorizontalOverflow(page, 'Account-RTL');
+  });
+
+  test('Calculator prefill -> Draft edit -> Mobile HTML preview -> Confirm issue, duplicate & archive', async ({ page }) => {
+    const state: MockState = {
+      licensed: true,
+      freeSlots: true,
+      archivedClientIds: new Set(),
+      createdDocuments: [],
+      lastSuspendPayload: null,
+    };
+    await installApiMocks(page, state);
+
+    await page.addInitScript(() => {
+      localStorage.setItem('ri_access_token', 'mock-token-123');
+      localStorage.setItem('ri_user', JSON.stringify({ id: 27, name: 'Ali Laiche (VTC)', email: 'multi@demo.test' }));
+      localStorage.setItem('ri_device_id', 'web-test-device');
+      localStorage.setItem('ri_ui_lang', 'fr');
+    });
+
+    // 1. Calculate fare -> click "Créer un Bon" -> opens pre-filled editor modal (doesn't blindly save without client!)
+    await page.goto('/calculator');
+    await page.getByRole('button', { name: /Calculer tarif/i }).click();
+    await expect(page.getByText('124.41 €')).toBeVisible();
+    await page.getByRole('button', { name: 'Créer un Bon' }).click();
+
+    const editorDialog = page.getByRole('dialog');
+    await expect(editorDialog.getByRole('heading', { name: 'Nouveau document' })).toBeVisible();
+    // Save as editable Draft WITHOUT client first
+    await editorDialog.getByRole('button', { name: 'Enregistrer brouillon' }).click();
+    await expect(editorDialog).toBeHidden();
+
+    // Draft displays missing-client hint + Modifier button (and NO premature Facturer button)
+    await expect(page.getByText(/Aucun client/i)).toBeVisible();
+    await page.getByRole('button', { name: 'Modifier', exact: true }).first().click();
+
+    // 2. Edit the draft to assign a client
+    const editDialog = page.getByRole('dialog');
+    await expect(editDialog.getByRole('heading', { name: 'Modifier le brouillon' })).toBeVisible();
+    await editDialog.getByPlaceholder('Nom du client').fill('Slimane VIP');
+    await editDialog.getByRole('button', { name: 'Enregistrer' }).click();
+    await expect(editDialog).toBeHidden();
+    await expect(page.getByText('Slimane VIP')).toBeVisible();
+
+    // 3. Open preview -> crisp mobile-safe HTML srcDoc iframe (NOT broken blob: PDF iframe!)
+    await page.getByTitle('Ouvrir PDF').first().click();
+    const previewDialog = page.getByRole('dialog');
+    const iframe = previewDialog.locator('iframe');
+    await expect(iframe).toBeVisible();
+    await expect(iframe).toHaveAttribute('srcdoc', /Slimane VIP/);
+    await previewDialog.getByLabel('Annuler').click();
+    await expect(previewDialog).toBeHidden();
+
+    // 4. Validate & Issue -> requires ConfirmModal!
+    await page.getByRole('button', { name: 'Valider & Émettre' }).first().click();
+    const confirmDialog = page.getByRole('dialog');
+    await expect(confirmDialog.getByRole('heading', { name: /Valider et émettre ce document/i })).toBeVisible();
+    await confirmDialog.getByRole('button', { name: 'Valider & Émettre' }).click();
+    await expect(confirmDialog).toBeHidden();
+    await expect(page.getByText('BON-2026-0099')).toBeVisible();
+
+    // 5. Duplicate issued Bon -> requires ConfirmModal explaining NEW draft creation!
+    await page.getByRole('button', { name: 'Dupliquer' }).first().click();
+    await expect(page.getByRole('dialog').getByRole('heading', { name: /Dupliquer ce document/i })).toBeVisible();
+    await page.getByRole('dialog').getByRole('button', { name: 'Dupliquer' }).click();
+    await expect(page.getByRole('dialog').getByRole('heading', { name: 'Modifier le brouillon' })).toBeVisible();
+    await page.getByRole('dialog').getByRole('button', { name: 'Annuler' }).click();
+
+    // 6. Archive issued Bon -> requires ConfirmModal -> moves to Archivés (1)!
+    await page.getByRole('button', { name: 'Archiver' }).first().click();
+    await expect(page.getByRole('dialog').getByRole('heading', { name: /Archiver \/ annuler ce document/i })).toBeVisible();
+    await page.getByRole('dialog').getByRole('button', { name: 'Archiver' }).click();
+    await expect(page.getByRole('button', { name: /Archivés \(1\)/ })).toBeVisible();
   });
 });

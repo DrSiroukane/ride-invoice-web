@@ -1,4 +1,4 @@
-import { AlertTriangle, Archive, Loader2, Trash2, X } from 'lucide-react';
+import { AlertTriangle, Archive, CheckCircle2, Loader2, Trash2, X } from 'lucide-react';
 import { t } from '../lib/i18n';
 import type { UiLang } from '../types';
 
@@ -7,7 +7,7 @@ interface Props {
   title: string;
   message: string;
   confirmLabel: string;
-  variant?: 'danger' | 'archive';
+  variant?: 'danger' | 'archive' | 'primary';
   busy?: boolean;
   onCancel: () => void;
   onConfirm: () => void;
@@ -24,6 +24,7 @@ export function ConfirmModal({
   onConfirm,
 }: Props) {
   const isArchive = variant === 'archive';
+  const isPrimary = variant === 'primary';
 
   return (
     <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4">
@@ -32,12 +33,20 @@ export function ConfirmModal({
           <div className="flex items-center gap-2.5">
             <div
               className={`h-9 w-9 rounded-xl flex items-center justify-center shrink-0 ${
-                isArchive
-                  ? 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300'
-                  : 'bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-300'
+                isPrimary
+                  ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
+                  : isArchive
+                    ? 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300'
+                    : 'bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-300'
               }`}
             >
-              {isArchive ? <Archive className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4" />}
+              {isPrimary ? (
+                <CheckCircle2 className="h-4 w-4" />
+              ) : isArchive ? (
+                <Archive className="h-4 w-4" />
+              ) : (
+                <AlertTriangle className="h-4 w-4" />
+              )}
             </div>
             <h3 className="text-sm font-bold text-slate-900 dark:text-white">{title}</h3>
           </div>
@@ -67,11 +76,17 @@ export function ConfirmModal({
             disabled={busy}
             onClick={onConfirm}
             className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-white disabled:opacity-50 ${
-              isArchive ? 'bg-amber-600 hover:bg-amber-700' : 'bg-red-600 hover:bg-red-700'
+              isPrimary
+                ? 'bg-emerald-600 hover:bg-emerald-700'
+                : isArchive
+                  ? 'bg-amber-600 hover:bg-amber-700'
+                  : 'bg-red-600 hover:bg-red-700'
             }`}
           >
             {busy ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : isPrimary ? (
+              <CheckCircle2 className="h-3.5 w-3.5" />
             ) : isArchive ? (
               <Archive className="h-3.5 w-3.5" />
             ) : (

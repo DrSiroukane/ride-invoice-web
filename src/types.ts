@@ -118,6 +118,17 @@ export interface RideDocumentItem {
   total_ttc?: number;
 }
 
+export interface DocumentDraftPrefill {
+  type: 'order_form' | 'quote' | 'invoice';
+  company_profile_id?: number | null;
+  pricing_mode?: 'transfer' | 'hourly';
+  pickup_address?: string | null;
+  dropoff_address?: string | null;
+  distance_km?: number | null;
+  duration_minutes?: number | null;
+  items?: RideDocumentItem[];
+}
+
 export interface RideDocument {
   id: number;
   client_uuid?: string | null;
