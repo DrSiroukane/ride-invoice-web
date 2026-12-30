@@ -6,7 +6,6 @@ import {
   Copy,
   Eye,
   FileDown,
-  Link2,
   Link2Off,
   Loader2,
   Lock,
@@ -203,6 +202,40 @@ export function DocumentsTab({ lang, search = '', prefill = null, onConsumePrefi
     }
   }
 
+  function triggerBlobDownload(blob: Blob, filename: string) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  }
+
+  function buildShareCopy(doc: RideDocument): {
+    title: string;
+    message: string;
+    subject: string;
+    clientName: string;
+    rawPhone: string;
+    email: string;
+  } {
+    const clientName =
+      doc.client?.name || doc.client_snapshot?.name || doc.client?.company_name || doc.client_snapshot?.company_name || '';
+    const rawPhone = (doc.client?.phone || doc.client_snapshot?.phone || '').replace(/[^0-9]/g, '');
+    const email = doc.client?.email || doc.client_snapshot?.email || '';
+    const docLabel = getDocTypeLabel(lang, doc.type);
+    const docRef = doc.document_number || `#${doc.id}`;
+    const route = doc.pickup_address && doc.dropoff_address ? ` (${doc.pickup_address} -> ${doc.dropoff_address})` : '';
+    const title = `${docLabel} ${docRef}`;
+    const message =
+      lang === 'en'
+        ? `Hello${clientName ? ` ${clientName}` : ''}, please find attached your ${docLabel} ${docRef}${route}.`
+        : `Bonjour${clientName ? ` ${clientName}` : ''}, veuillez trouver ci-joint votre ${docLabel} ${docRef}${route}.`;
+    return { title, message, subject: title, clientName, rawPhone, email };
+  }
+
   async function sharePdf(doc: RideDocument) {
     if (doc._offline_pending || doc.id < 0) {
       await openPreview(doc);
@@ -214,18 +247,11 @@ export function DocumentsTab({ lang, search = '', prefill = null, onConsumePrefi
       const base = doc.document_number || `${doc.type}_${doc.id}`;
       const { blob, filename } = await api.fetchDocumentPdf(doc.id, base);
       const file = new File([blob], filename, { type: 'application/pdf' });
-      const title = doc.document_number || `${getDocTypeLabel(lang, doc.type)} #${doc.id}`;
+      const { title, message } = buildShareCopy(doc);
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({ title, files: [file] });
+        await navigator.share({ title, text: message, files: [file] });
       } else {
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = filename;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+        triggerBlobDownload(blob, filename);
       }
     } catch (err) {
       if (err instanceof Error && err.name !== 'AbortError') {
@@ -236,18 +262,21 @@ export function DocumentsTab({ lang, search = '', prefill = null, onConsumePrefi
     }
   }
 
-  async function shareLink(doc: RideDocument) {
+  async function downloadPdf(doc: RideDocument) {
+    if (doc._offline_pending || doc.id < 0) {
+      await openPreview(doc);
+      return;
+    }
+    setBusyPdfId(doc.id);
+    setError(null);
     try {
-      const res = await api.shareDocument(doc.id);
-      if (navigator.share) {
-        await navigator.share({ title: doc.document_number || `Document #${doc.id}`, url: res.share_url });
-      } else {
-        await navigator.clipboard.writeText(res.share_url);
-        showToast(t(lang, 'linkCopied'));
-      }
-      await load();
+      const base = doc.document_number || `${doc.type}_${doc.id}`;
+      const { blob, filename } = await api.fetchDocumentPdf(doc.id, base);
+      triggerBlobDownload(blob, filename);
     } catch (err) {
-      if (err instanceof Error && err.name !== 'AbortError') setError(err.message);
+      setError(err instanceof Error ? err.message : 'PDF download failed');
+    } finally {
+      setBusyPdfId(null);
     }
   }
 
@@ -262,56 +291,88 @@ export function DocumentsTab({ lang, search = '', prefill = null, onConsumePrefi
   }
 
   async function sendViaWhatsApp(doc: RideDocument) {
+    setBusyPdfId(doc.id);
     setError(null);
     try {
-      const res = await api.shareDocument(doc.id);
-      const clientName =
-        doc.client?.name || doc.client_snapshot?.name || doc.client?.company_name || doc.client_snapshot?.company_name || '';
-      const rawPhone = (doc.client?.phone || doc.client_snapshot?.phone || '').replace(/[^0-9]/g, '');
-      const docLabel = getDocTypeLabel(lang, doc.type);
-      const route = doc.pickup_address && doc.dropoff_address ? ` (${doc.pickup_address} -> ${doc.dropoff_address})` : '';
-      const message = `Bonjour${clientName ? ` ${clientName}` : ''}, voici votre ${docLabel} ${doc.document_number || `#${doc.id}`}${route} : ${res.share_url}`;
+      const base = doc.document_number || `${doc.type}_${doc.id}`;
+      const { blob, filename } = await api.fetchDocumentPdf(doc.id, base);
+      const file = new File([blob], filename, { type: 'application/pdf' });
+      const { title, message, rawPhone } = buildShareCopy(doc);
+
+      // Mobile: share the actual PDF file directly via native share sheet (WhatsApp, etc.)
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ title, text: message, files: [file] });
+        return;
+      }
+
+      // Desktop fallback: download the PDF and open WhatsApp with the message (no domain link)
+      triggerBlobDownload(blob, filename);
+      showToast(t(lang, 'pdfDownloadedAttachToast'));
       const url = rawPhone
         ? `https://wa.me/${rawPhone}?text=${encodeURIComponent(message)}`
         : `https://wa.me/?text=${encodeURIComponent(message)}`;
       window.open(url, '_blank', 'noopener,noreferrer');
-      await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'WhatsApp share failed');
+      if (err instanceof Error && err.name !== 'AbortError') {
+        setError(err.message);
+      }
+    } finally {
+      setBusyPdfId(null);
     }
   }
 
   async function sendViaEmail(doc: RideDocument) {
+    setBusyPdfId(doc.id);
     setError(null);
     try {
-      const res = await api.shareDocument(doc.id);
-      const email = doc.client?.email || doc.client_snapshot?.email || '';
-      const clientName = doc.client?.name || doc.client_snapshot?.name || '';
-      const docLabel = getDocTypeLabel(lang, doc.type);
-      const subject = `${docLabel} ${doc.document_number || `#${doc.id}`}`;
-      const body = `Bonjour${clientName ? ` ${clientName}` : ''},\n\nVeuillez trouver votre ${docLabel} en ligne (avec téléchargement PDF) :\n${res.share_url}\n\nCordialement.`;
+      const base = doc.document_number || `${doc.type}_${doc.id}`;
+      const { blob, filename } = await api.fetchDocumentPdf(doc.id, base);
+      const file = new File([blob], filename, { type: 'application/pdf' });
+      const { title, message, subject, email } = buildShareCopy(doc);
+
+      // Mobile: attach the actual PDF directly in Mail / Gmail via native share sheet
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ title, text: message, files: [file] });
+        return;
+      }
+
+      // Desktop fallback: download the PDF and open mail client with pre-filled subject/body
+      triggerBlobDownload(blob, filename);
+      showToast(t(lang, 'pdfDownloadedAttachToast'));
+      const body = `${message}\n\n${lang === 'en' ? 'Best regards.' : 'Cordialement.'}`;
       window.location.href = `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-      await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Email share failed');
+      if (err instanceof Error && err.name !== 'AbortError') {
+        setError(err.message);
+      }
+    } finally {
+      setBusyPdfId(null);
     }
   }
 
   async function sendPaymentReminder(doc: RideDocument) {
+    setBusyPdfId(doc.id);
     setError(null);
     try {
-      const res = await api.shareDocument(doc.id);
-      const clientName =
-        doc.client?.name || doc.client_snapshot?.name || doc.client?.company_name || doc.client_snapshot?.company_name || '';
-      const rawPhone = (doc.client?.phone || doc.client_snapshot?.phone || '').replace(/[^0-9]/g, '');
-      const email = doc.client?.email || doc.client_snapshot?.email || '';
+      const base = doc.document_number || `${doc.type}_${doc.id}`;
+      const { blob, filename } = await api.fetchDocumentPdf(doc.id, base);
+      const file = new File([blob], filename, { type: 'application/pdf' });
+      const { clientName, rawPhone, email } = buildShareCopy(doc);
       const amount = `${doc.total_ttc.toFixed(2)} ${doc.currency}`;
       const docRef = doc.document_number || `#${doc.id}`;
 
-      const textFr = `Bonjour${clientName ? ` ${clientName}` : ''}, petit rappel concernant la facture ${docRef} d'un montant de ${amount} TTC en attente de règlement. Vous pouvez la consulter et la télécharger ici : ${res.share_url} — Merci par avance !`;
-      const textEn = `Hello${clientName ? ` ${clientName}` : ''}, friendly reminder regarding unpaid invoice ${docRef} (${amount} TTC). You can view and download it here: ${res.share_url} — Thank you!`;
-      const body = lang === 'en' ? textEn : textFr;
+      const body =
+        lang === 'en'
+          ? `Hello${clientName ? ` ${clientName}` : ''}, friendly reminder regarding unpaid invoice ${docRef} (${amount} TTC), attached as PDF. Thank you!`
+          : `Bonjour${clientName ? ` ${clientName}` : ''}, petit rappel concernant la facture ${docRef} d'un montant de ${amount} TTC en attente de règlement (PDF ci-joint). Merci par avance !`;
 
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ title: `Facture ${docRef}`, text: body, files: [file] });
+        return;
+      }
+
+      triggerBlobDownload(blob, filename);
+      showToast(t(lang, 'pdfDownloadedAttachToast'));
       if (rawPhone) {
         window.open(`https://wa.me/${rawPhone}?text=${encodeURIComponent(body)}`, '_blank', 'noopener,noreferrer');
       } else if (email) {
@@ -320,9 +381,12 @@ export function DocumentsTab({ lang, search = '', prefill = null, onConsumePrefi
       } else {
         window.open(`https://wa.me/?text=${encodeURIComponent(body)}`, '_blank', 'noopener,noreferrer');
       }
-      await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Reminder failed');
+      if (err instanceof Error && err.name !== 'AbortError') {
+        setError(err.message);
+      }
+    } finally {
+      setBusyPdfId(null);
     }
   }
 
@@ -724,20 +788,32 @@ export function DocumentsTab({ lang, search = '', prefill = null, onConsumePrefi
                         <span className="hidden sm:inline">{t(lang, 'previewPdf')}</span>
                       </button>
                       {!isOfflineDoc && (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void sharePdf(doc)}
-                          className="ri-btn-outline p-1.5"
-                          title={t(lang, 'sharePdf')}
-                        >
-                          <FileDown className="h-4 w-4" />
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void sharePdf(doc)}
+                            className="ri-btn-outline p-1.5 text-emerald-700 dark:text-emerald-400"
+                            title={t(lang, 'sharePdf')}
+                          >
+                            <Share2 className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void downloadPdf(doc)}
+                            className="ri-btn-outline p-1.5"
+                            title={t(lang, 'downloadPdf')}
+                          >
+                            <FileDown className="h-4 w-4" />
+                          </button>
+                        </>
                       )}
                       {doc.status !== 'cancelled' && !isOfflineDoc && (
                         <>
                           <button
                             type="button"
+                            disabled={isBusy}
                             onClick={() => void sendViaWhatsApp(doc)}
                             className="rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 p-1.5 text-emerald-600 dark:text-emerald-400"
                             title={t(lang, 'sendWhatsApp')}
@@ -746,23 +822,12 @@ export function DocumentsTab({ lang, search = '', prefill = null, onConsumePrefi
                           </button>
                           <button
                             type="button"
+                            disabled={isBusy}
                             onClick={() => void sendViaEmail(doc)}
                             className="ri-btn-outline p-1.5"
                             title={t(lang, 'sendEmail')}
                           >
                             <Mail className="h-4 w-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void shareLink(doc)}
-                            className="ri-btn-outline p-1.5"
-                            title={t(lang, 'shareLink')}
-                          >
-                            {doc.public_token ? (
-                              <Link2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                            ) : (
-                              <Share2 className="h-4 w-4" />
-                            )}
                           </button>
                         </>
                       )}
