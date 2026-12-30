@@ -1,0 +1,528 @@
+import type {
+  CompanyProfile,
+  DashboardSummary,
+  FareEstimate,
+  InvoiceClient,
+  LicenseStatusData,
+  RideDocument,
+  RideDocumentItem,
+  RideDriver,
+  RideExpense,
+  User,
+} from '../types';
+
+export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
+export const PACKAGE_ID = import.meta.env.VITE_PACKAGE_ID || 'com.siroukane.rideinvoice';
+
+const TOKEN_KEY = 'ri_access_token';
+const USER_KEY = 'ri_user';
+const DEVICE_KEY = 'ri_device_id';
+const PDF_CACHE_NAME = 'ride-invoice-pdfs-v1';
+
+export function getDeviceId(): string {
+  let id = localStorage.getItem(DEVICE_KEY);
+  if (!id) {
+    id = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? `web-${crypto.randomUUID()}`
+      : `web-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem(DEVICE_KEY, id);
+  }
+  return id;
+}
+
+export function getStoredToken(): string | null {
+  return localStorage.getItem(TOKEN_KEY);
+}
+
+export function getStoredUser(): User | null {
+  const raw = localStorage.getItem(USER_KEY);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as User;
+  } catch {
+    return null;
+  }
+}
+
+export function saveAuth(token: string, user: User): void {
+  localStorage.setItem(TOKEN_KEY, token);
+  localStorage.setItem(USER_KEY, JSON.stringify(user));
+}
+
+export function clearAuth(): void {
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(USER_KEY);
+}
+
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function baseHeaders(includeAuth = true, isJson = true): HeadersInit {
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'X-Device-ID': getDeviceId(),
+    'X-Package-ID': PACKAGE_ID,
+  };
+  if (isJson) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (includeAuth) {
+    const token = getStoredToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+async function requestJson<T>(
+  path: string,
+  options: RequestInit = {},
+  includeAuth = true,
+): Promise<T> {
+  const resp = await fetch(`${API_BASE_URL}${path}`, {
+    ...options,
+    headers: {
+      ...baseHeaders(includeAuth, options.body !== undefined),
+      ...(options.headers || {}),
+    },
+  });
+
+  const text = await resp.text();
+  let json: any = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    json = null;
+  }
+
+  if (!resp.ok) {
+    const firstFieldError = json?.errors
+      ? Object.values(json.errors).flat().find((v): v is string => typeof v === 'string')
+      : undefined;
+    const message = firstFieldError || json?.message || `HTTP ${resp.status}`;
+    throw new ApiError(message, resp.status, json?.code || json?.status);
+  }
+
+  return json as T;
+}
+
+export const api = {
+  async registerDevice(): Promise<void> {
+    await requestJson(
+      '/api/device/register',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          extra_id: getDeviceId(),
+          brand: 'Web',
+          device_name: navigator.userAgent.slice(0, 80),
+          os: 'web',
+        }),
+      },
+      false,
+    );
+  },
+
+  async login(email: string, password: string): Promise<{ token: string; user: User }> {
+    await this.registerDevice();
+    const res = await requestJson<any>(
+      '/api/login',
+      { method: 'POST', body: JSON.stringify({ email, password }) },
+      false,
+    );
+    const token = res.data.access_token || res.data.token;
+    const user = res.data.user as User;
+    saveAuth(token, user);
+    return { token, user };
+  },
+
+  async register(
+    name: string,
+    email: string,
+    password: string,
+    passwordConfirmation: string,
+  ): Promise<{ token: string; user: User }> {
+    await this.registerDevice();
+    await requestJson<any>(
+      '/api/register',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name,
+          email,
+          password,
+          password_confirmation: passwordConfirmation,
+        }),
+      },
+      false,
+    );
+    return this.login(email, password);
+  },
+
+  async forgotPassword(email: string): Promise<void> {
+    await requestJson(
+      '/api/auth/forgot-password',
+      { method: 'POST', body: JSON.stringify({ email }) },
+      false,
+    );
+  },
+
+  async resetPassword(
+    email: string,
+    token: string,
+    password: string,
+    passwordConfirmation: string,
+  ): Promise<void> {
+    await requestJson(
+      '/api/auth/reset-password',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          email,
+          token,
+          password,
+          password_confirmation: passwordConfirmation,
+        }),
+      },
+      false,
+    );
+  },
+
+  async logout(): Promise<void> {
+    try {
+      await requestJson('/api/logout', { method: 'POST' }, true);
+    } catch {
+      // Ignore network errors on logout
+    } finally {
+      clearAuth();
+    }
+  },
+
+  async updateProfile(name: string, email: string): Promise<User> {
+    const res = await requestJson<{ data: { user: User } }>('/api/user', {
+      method: 'PUT',
+      body: JSON.stringify({ name: name.trim(), email: email.trim() }),
+    });
+    const updated = res.data.user;
+    const token = getStoredToken();
+    if (token) saveAuth(token, updated);
+    return updated;
+  },
+
+  async changePassword(
+    currentPassword: string,
+    newPassword: string,
+    newPasswordConfirmation: string,
+  ): Promise<void> {
+    const res = await requestJson<{ data?: { token?: string } }>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({
+        current_password: currentPassword,
+        new_password: newPassword,
+        new_password_confirmation: newPasswordConfirmation,
+      }),
+    });
+    const rotatedToken = res.data?.token;
+    const currentUser = getStoredUser();
+    if (rotatedToken && currentUser) {
+      saveAuth(rotatedToken, currentUser);
+    }
+  },
+
+  async deleteAccount(currentPassword: string): Promise<void> {
+    await requestJson('/api/auth/user', {
+      method: 'DELETE',
+      body: JSON.stringify({ current_password: currentPassword }),
+    });
+    clearAuth();
+  },
+
+  async submitSupportTicket(payload: {
+    name: string;
+    email: string;
+    issue_type: 'general' | 'bug' | 'billing' | 'account' | 'other';
+    subject: string;
+    message: string;
+  }): Promise<{ ticketId: number | null; message: string }> {
+    const res = await requestJson<{ message?: string; data?: { ticket?: { id?: number }; id?: number } }>(
+      '/api/support/tickets',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
+    return {
+      ticketId: res.data?.ticket?.id ?? res.data?.id ?? null,
+      message: res.message || 'Support request submitted.',
+    };
+  },
+
+  async checkLicenseStatus(): Promise<{ status: string; message?: string; data: LicenseStatusData }> {
+    return requestJson('/api/license/status');
+  },
+
+  async activateLicense(licenseKey: string): Promise<{ status: string; message?: string }> {
+    const res = await requestJson<{ status: string; message?: string }>('/api/license/activate', {
+      method: 'POST',
+      body: JSON.stringify({ license_key: licenseKey }),
+    });
+    if (res.status !== 'license_valid') {
+      throw new ApiError(res.message || 'License activation failed.', 400, res.status);
+    }
+    return res;
+  },
+
+  async getLicensedDevices(): Promise<Array<{ id: number; extra_id: string; device_name?: string; os?: string; licenses?: Array<{ id: number; license_key: string; pivot?: { status?: string } }> }>> {
+    const res = await requestJson<{ data: { devices: any[] } }>('/api/license/devices');
+    return res.data?.devices ?? [];
+  },
+
+  async suspendAndActivate(deviceToSuspendId: number, licenseId: number): Promise<void> {
+    const res = await requestJson<{ status: string; message?: string }>('/api/license/suspend-and-activate', {
+      method: 'POST',
+      body: JSON.stringify({ device_to_suspend_id: deviceToSuspendId, license_id: licenseId }),
+    });
+    if (res.status !== 'license_valid' && res.status !== 'success' && res.status !== 'ok') {
+      throw new ApiError(res.message || 'Could not replace device.', 400, res.status);
+    }
+  },
+
+  async getDashboardSummary(): Promise<DashboardSummary> {
+    const res = await requestJson<{ data: DashboardSummary }>('/api/ride-invoice/dashboard/summary');
+    return res.data;
+  },
+
+  async getCompanyProfile(): Promise<CompanyProfile | null> {
+    const res = await requestJson<{ data: { company_profile: CompanyProfile | null } }>(
+      '/api/ride-invoice/company-profile',
+    );
+    return res.data.company_profile;
+  },
+
+  async upsertCompanyProfile(payload: Partial<CompanyProfile>): Promise<CompanyProfile> {
+    const res = await requestJson<{ data: { company_profile: CompanyProfile } }>(
+      '/api/ride-invoice/company-profile',
+      { method: 'PUT', body: JSON.stringify(payload) },
+    );
+    return res.data.company_profile;
+  },
+
+  async getCompanies(): Promise<CompanyProfile[]> {
+    const res = await requestJson<{ data: { companies: CompanyProfile[] } }>('/api/ride-invoice/companies');
+    return res.data.companies;
+  },
+
+  async createCompany(payload: Partial<CompanyProfile>): Promise<CompanyProfile> {
+    const res = await requestJson<{ data: { company: CompanyProfile } }>('/api/ride-invoice/companies', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return res.data.company;
+  },
+
+  async updateCompany(id: number, payload: Partial<CompanyProfile>): Promise<CompanyProfile> {
+    const res = await requestJson<{ data: { company: CompanyProfile } }>(`/api/ride-invoice/companies/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+    return res.data.company;
+  },
+
+  async deleteCompany(id: number): Promise<void> {
+    await requestJson(`/api/ride-invoice/companies/${id}`, { method: 'DELETE' });
+  },
+
+  async getDrivers(): Promise<RideDriver[]> {
+    const res = await requestJson<{ data: { drivers: RideDriver[] } }>('/api/ride-invoice/drivers');
+    return res.data.drivers;
+  },
+
+  async createDriver(payload: Partial<RideDriver>): Promise<RideDriver> {
+    const res = await requestJson<{ data: { driver: RideDriver } }>('/api/ride-invoice/drivers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return res.data.driver;
+  },
+
+  async updateDriver(id: number, payload: Partial<RideDriver>): Promise<RideDriver> {
+    const res = await requestJson<{ data: { driver: RideDriver } }>(`/api/ride-invoice/drivers/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+    return res.data.driver;
+  },
+
+  async deleteDriver(id: number): Promise<void> {
+    await requestJson(`/api/ride-invoice/drivers/${id}`, { method: 'DELETE' });
+  },
+
+  async getClients(search = ''): Promise<InvoiceClient[]> {
+    const qs = search ? `?search=${encodeURIComponent(search)}` : '';
+    const res = await requestJson<{ data: { clients: InvoiceClient[] } }>(`/api/ride-invoice/clients${qs}`);
+    return res.data.clients;
+  },
+
+  async createClient(payload: Partial<InvoiceClient>): Promise<InvoiceClient> {
+    const res = await requestJson<{ data: { client: InvoiceClient } }>('/api/ride-invoice/clients', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return res.data.client;
+  },
+
+  async deleteClient(id: number): Promise<void> {
+    await requestJson(`/api/ride-invoice/clients/${id}`, { method: 'DELETE' });
+  },
+
+  async getDocuments(type?: string): Promise<RideDocument[]> {
+    const qs = type ? `?type=${encodeURIComponent(type)}` : '';
+    const res = await requestJson<{ data: { documents: RideDocument[] } }>(`/api/ride-invoice/documents${qs}`);
+    return res.data.documents;
+  },
+
+  async createDocument(payload: {
+    type: RideDocument['type'];
+    company_profile_id?: number | null;
+    client_id?: number | null;
+    driver_id?: number | null;
+    client_name?: string | null;
+    client_phone?: string | null;
+    pricing_mode?: 'transfer' | 'hourly';
+    ride_date?: string | null;
+    pickup_address?: string | null;
+    dropoff_address?: string | null;
+    passengers?: number;
+    flight_number?: string | null;
+    driver_name?: string | null;
+    driver_phone?: string | null;
+    vehicle_label?: string | null;
+    vehicle_plate?: string | null;
+    document_language?: 'fr' | 'en' | null;
+    notes?: string | null;
+    items?: RideDocumentItem[];
+  }): Promise<RideDocument> {
+    const res = await requestJson<{ data: { document: RideDocument } }>('/api/ride-invoice/documents', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return res.data.document;
+  },
+
+  async issueDocument(id: number): Promise<RideDocument> {
+    const res = await requestJson<{ data: { document: RideDocument } }>(`/api/ride-invoice/documents/${id}/issue`, {
+      method: 'POST',
+    });
+    return res.data.document;
+  },
+
+  async convertDocument(id: number, targetType: RideDocument['type']): Promise<RideDocument> {
+    const res = await requestJson<{ data: { document: RideDocument } }>(`/api/ride-invoice/documents/${id}/convert`, {
+      method: 'POST',
+      body: JSON.stringify({ target_type: targetType }),
+    });
+    return res.data.document;
+  },
+
+  async markDocumentPaid(id: number): Promise<RideDocument> {
+    const res = await requestJson<{ data: { document: RideDocument } }>(`/api/ride-invoice/documents/${id}/mark-paid`, {
+      method: 'POST',
+    });
+    return res.data.document;
+  },
+
+  async shareDocument(id: number): Promise<{ public_token: string; share_url: string; pdf_url: string }> {
+    const res = await requestJson<{ data: { public_token: string; share_url: string; pdf_url: string } }>(
+      `/api/ride-invoice/documents/${id}/share`,
+      { method: 'POST' },
+    );
+    return res.data;
+  },
+
+  async revokeShare(id: number): Promise<void> {
+    await requestJson(`/api/ride-invoice/documents/${id}/share`, { method: 'DELETE' });
+  },
+
+  /**
+   * Fetches the PDF blob and stores it in the browser Cache API so drivers can
+   * reopen previously generated Bons de commande even while offline.
+   */
+  async fetchDocumentPdf(id: number, filenameBase: string): Promise<{ blob: Blob; filename: string }> {
+    const safeName = filenameBase.replace(/[^A-Za-z0-9_-]/g, '_') || `document_${id}`;
+    const filename = `${safeName}.pdf`;
+    const cacheKey = new Request(`${API_BASE_URL}/api/ride-invoice/documents/${id}/pdf`);
+
+    try {
+      const resp = await fetch(cacheKey.url, { headers: baseHeaders(true, false) });
+      if (!resp.ok) throw new ApiError(`PDF error (${resp.status})`, resp.status);
+
+      const blob = await resp.blob();
+      if ('caches' in window) {
+        const cache = await caches.open(PDF_CACHE_NAME);
+        await cache.put(cacheKey, new Response(blob, { headers: { 'Content-Type': 'application/pdf' } }));
+      }
+      return { blob, filename };
+    } catch (err) {
+      if ('caches' in window) {
+        const cache = await caches.open(PDF_CACHE_NAME);
+        const cached = await cache.match(cacheKey);
+        if (cached) {
+          return { blob: await cached.blob(), filename };
+        }
+      }
+      throw err;
+    }
+  },
+
+  async downloadAccountingCsv(): Promise<Blob> {
+    const resp = await fetch(`${API_BASE_URL}/api/ride-invoice/exports/accounting`, {
+      headers: baseHeaders(true, false),
+    });
+    if (!resp.ok) throw new ApiError(`CSV export failed (${resp.status})`, resp.status);
+    return resp.blob();
+  },
+
+  async getExpenses(): Promise<RideExpense[]> {
+    const res = await requestJson<{ data: { expenses: RideExpense[] } }>('/api/ride-invoice/expenses');
+    return res.data.expenses;
+  },
+
+  async createExpense(payload: {
+    category: string;
+    expense_date: string;
+    vendor?: string;
+    description?: string;
+    amount_ht: number;
+    vat_amount?: number;
+  }): Promise<RideExpense> {
+    const res = await requestJson<{ data: { expense: RideExpense } }>('/api/ride-invoice/expenses', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return res.data.expense;
+  },
+
+  async deleteExpense(id: number): Promise<void> {
+    await requestJson(`/api/ride-invoice/expenses/${id}`, { method: 'DELETE' });
+  },
+
+  async estimateFare(payload: {
+    pricing_mode: 'transfer' | 'hourly';
+    distance_km: number;
+    duration_minutes: number;
+    tolls_ht: number;
+    platform_commission_percent: number;
+  }): Promise<FareEstimate> {
+    const res = await requestJson<{ data: FareEstimate }>('/api/ride-invoice/calculator/estimate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return res.data;
+  },
+};

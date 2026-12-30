@@ -1,0 +1,185 @@
+export type UiLang = 'fr' | 'en' | 'ar';
+export type DocLang = 'fr' | 'en';
+
+export interface User {
+  id: number;
+  name: string;
+  email: string;
+}
+
+export interface LicenseStatusData {
+  license_feature_enabled: boolean;
+  plan?: string | null;
+  is_trial?: boolean;
+  expired_at?: string | null;
+  availableLicenses?: Array<{
+    id: number;
+    name?: string;
+    available_spot: number;
+    status: string;
+  }>;
+}
+
+export interface CompanyProfile {
+  id?: number;
+  is_default?: boolean;
+  company_name: string;
+  legal_form?: string | null;
+  share_capital?: number | null;
+  siret?: string | null;
+  vat_number?: string | null;
+  vat_exempt: boolean;
+  vtc_card_number?: string | null;
+  driver_name?: string | null;
+  evtc_number?: string | null;
+  vehicle_name?: string | null;
+  vehicle_plate?: string | null;
+  vehicle_cost_per_km: number;
+  address?: string | null;
+  postal_code?: string | null;
+  city?: string | null;
+  country?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  iban?: string | null;
+  bic?: string | null;
+  default_currency: string;
+  document_language: DocLang;
+  default_base_fare_ht: number;
+  default_rate_per_km_ht: number;
+  default_rate_per_minute_ht: number;
+  default_hourly_rate_ht: number;
+  legal_footer?: string | null;
+}
+
+export interface RideDriver {
+  id: number;
+  company_profile_id?: number | null;
+  name: string;
+  phone?: string | null;
+  vtc_card_number?: string | null;
+  vehicle_name?: string | null;
+  vehicle_plate?: string | null;
+  is_default: boolean;
+}
+
+export interface InvoiceClient {
+  id: number;
+  type: 'individual' | 'company';
+  name: string;
+  company_name?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  address?: string | null;
+  city?: string | null;
+  postal_code?: string | null;
+  siret?: string | null;
+  vat_number?: string | null;
+}
+
+export interface RideDocumentItem {
+  id?: number;
+  description: string;
+  quantity: number;
+  unit_price_ht: number;
+  vat_rate: number;
+  total_ht?: number;
+  total_vat?: number;
+  total_ttc?: number;
+}
+
+export interface RideDocument {
+  id: number;
+  company_profile_id?: number | null;
+  driver_id?: number | null;
+  type: 'quote' | 'order_form' | 'invoice' | 'credit_note';
+  status: 'draft' | 'issued' | 'paid' | 'cancelled';
+  document_number?: string | null;
+  public_token?: string | null;
+  pricing_mode: 'transfer' | 'hourly';
+  booked_at?: string | null;
+  ride_date?: string | null;
+  pickup_address?: string | null;
+  dropoff_address?: string | null;
+  distance_km?: number | null;
+  duration_minutes?: number | null;
+  passengers: number;
+  flight_number?: string | null;
+  vehicle_label?: string | null;
+  vehicle_plate?: string | null;
+  driver_name?: string | null;
+  driver_phone?: string | null;
+  revenue_channel: string;
+  subtotal_ht: number;
+  vat_amount: number;
+  total_ttc: number;
+  currency: string;
+  document_language?: DocLang | null;
+  notes?: string | null;
+  issued_at?: string | null;
+  paid_at?: string | null;
+  company_profile?: CompanyProfile | null;
+  driver?: RideDriver | null;
+  seller_snapshot?: {
+    company_name?: string | null;
+  } | null;
+  client?: InvoiceClient | null;
+  client_snapshot?: {
+    name?: string | null;
+    company_name?: string | null;
+    phone?: string | null;
+    email?: string | null;
+  } | null;
+  items: RideDocumentItem[];
+}
+
+export interface RideExpense {
+  id: number;
+  category: string;
+  expense_date: string;
+  vendor?: string | null;
+  description?: string | null;
+  amount_ht: number;
+  vat_amount: number;
+  amount_ttc: number;
+  currency: string;
+}
+
+export interface FareEstimate {
+  pricing_mode: 'transfer' | 'hourly';
+  currency: string;
+  subtotal_ht: number;
+  vat_rate: number;
+  vat_amount: number;
+  total_ttc: number;
+  costs: {
+    vehicle_cost: number;
+    tolls_ht: number;
+    platform_fee: number;
+    total_costs: number;
+  };
+  estimated_net_profit: number;
+  margin_percent: number;
+}
+
+export interface DashboardSummary {
+  revenue: {
+    total_ht: number;
+    total_vat: number;
+    total_ttc: number;
+    collected_ttc: number;
+    unpaid_ttc: number;
+  };
+  expenses: {
+    total_ht: number;
+    total_vat: number;
+    total_ttc: number;
+  };
+  net_profit_ht: number;
+  document_counts: {
+    quotes: number;
+    order_forms: number;
+    invoices: number;
+    credit_notes: number;
+  };
+}
