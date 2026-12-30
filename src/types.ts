@@ -9,6 +9,7 @@ export interface User {
 }
 
 export interface OfflineLease {
+  alg?: string;
   payload: {
     v: number;
     user_id: number;
@@ -23,6 +24,7 @@ export interface OfflineLease {
     offline_warning_hours: number;
   };
   signature: string;
+  public_key?: string;
 }
 
 export interface LicenseStatusData {

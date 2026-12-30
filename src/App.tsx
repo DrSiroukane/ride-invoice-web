@@ -103,12 +103,16 @@ export default function App() {
     const leaseEval = await evaluateOfflineLease(cur.id, getDeviceId());
     setOfflineGrace(leaseEval);
 
-    if (leaseEval.status === 'expired' || leaseEval.status === 'clock_tampered') {
+    if (
+      leaseEval.status === 'expired' ||
+      leaseEval.status === 'clock_tampered' ||
+      leaseEval.status === 'signature_invalid'
+    ) {
       setActiveReminderStage(null);
       setLicenseReason({
-        status: leaseEval.status === 'clock_tampered' ? 'clock_tampered' : 'offline_expired',
+        status: leaseEval.status === 'expired' ? 'offline_expired' : leaseEval.status,
         message:
-          leaseEval.status === 'clock_tampered'
+          leaseEval.status === 'clock_tampered' || leaseEval.status === 'signature_invalid'
             ? t(lang, 'offlineClockTampered')
             : t(lang, 'offlineGraceExpired'),
       });
@@ -319,7 +323,13 @@ export default function App() {
         const cur = getStoredUser();
         const leaseEval = cur ? await evaluateOfflineLease(cur.id, getDeviceId()) : null;
         setOfflineGrace(leaseEval);
-        if ((leaseEval && (leaseEval.status === 'valid' || leaseEval.status === 'warning')) || isWithinOfflineLicenseGrace()) {
+        const tamperOrExpired =
+          leaseEval &&
+          (leaseEval.status === 'expired' ||
+            leaseEval.status === 'clock_tampered' ||
+            leaseEval.status === 'signature_invalid');
+
+        if (!tamperOrExpired && ((leaseEval && (leaseEval.status === 'valid' || leaseEval.status === 'warning')) || isWithinOfflineLicenseGrace())) {
           setLicenseState('ok');
           if (leaseEval) {
             const stage = await shouldShowOfflineReminder(leaseEval);
@@ -327,9 +337,12 @@ export default function App() {
           }
         } else {
           setLicenseReason({
-            status: leaseEval?.status === 'clock_tampered' ? 'clock_tampered' : 'offline_expired',
+            status:
+              leaseEval?.status === 'clock_tampered' || leaseEval?.status === 'signature_invalid'
+                ? leaseEval.status
+                : 'offline_expired',
             message:
-              leaseEval?.status === 'clock_tampered'
+              leaseEval?.status === 'clock_tampered' || leaseEval?.status === 'signature_invalid'
                 ? t(lang, 'offlineClockTampered')
                 : t(lang, 'offlineGraceExpired'),
           });

@@ -1,4 +1,24 @@
+import crypto from 'node:crypto';
 import { expect, test } from '@playwright/test';
+
+const { privateKey: TEST_ED25519_PRIV, publicKey: TEST_ED25519_PUB } = crypto.generateKeyPairSync('ed25519');
+// Raw 32-byte Ed25519 public key (last 32 bytes of SPKI DER encoding)
+const TEST_ED25519_PUB_B64 = TEST_ED25519_PUB.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64');
+
+function signEd25519Lease(payload: Record<string, unknown>) {
+  const sorted: Record<string, unknown> = {};
+  for (const key of Object.keys(payload).sort()) {
+    sorted[key] = payload[key];
+  }
+  const canonical = Buffer.from(JSON.stringify(sorted), 'utf8');
+  const sig = crypto.sign(null, canonical, TEST_ED25519_PRIV).toString('base64');
+  return {
+    alg: 'Ed25519',
+    payload,
+    signature: sig,
+    public_key: TEST_ED25519_PUB_B64,
+  };
+}
 
 const DEMO_USER = {
   id: 27,
@@ -59,22 +79,19 @@ test.describe('Offline-first mode: PIN lock, offline writes, backup export, and 
             expired_at: new Date(now.getTime() + 30 * 86_400_000).toISOString(),
             offline_grace_period_hours: 72,
             offline_warning_hours: 12,
-            offline_lease: {
-              payload: {
-                v: 1,
-                user_id: DEMO_USER.id,
-                application_id: 2,
-                device_id: 99,
-                device_extra_id: 'web-offline-test-device',
-                plan: 'plus',
-                issued_at: now.toISOString(),
-                grace_until: graceUntil,
-                license_expires_at: new Date(now.getTime() + 30 * 86_400_000).toISOString(),
-                offline_grace_hours: 72,
-                offline_warning_hours: 12,
-              },
-              signature: 'signed-hmac-demo-token',
-            },
+            offline_lease: signEd25519Lease({
+              v: 2,
+              user_id: DEMO_USER.id,
+              application_id: 2,
+              device_id: 99,
+              device_extra_id: 'web-offline-test-device',
+              plan: 'plus',
+              issued_at: now.toISOString(),
+              grace_until: graceUntil,
+              license_expires_at: new Date(now.getTime() + 30 * 86_400_000).toISOString(),
+              offline_grace_hours: 72,
+              offline_warning_hours: 12,
+            }),
           },
           'License is valid for this device.',
           'ok',
@@ -250,22 +267,19 @@ test.describe('Offline-first mode: PIN lock, offline writes, backup export, and 
             expired_at: new Date(now.getTime() + 30 * 86_400_000).toISOString(),
             offline_grace_period_hours: 72,
             offline_warning_hours: 12,
-            offline_lease: {
-              payload: {
-                v: 1,
-                user_id: DEMO_USER.id,
-                application_id: 2,
-                device_id: 99,
-                device_extra_id: 'web-offline-reminder-device',
-                plan: 'plus',
-                issued_at: new Date(now.getTime() + licenseChecks * 1000).toISOString(),
-                grace_until: graceUntil,
-                license_expires_at: new Date(now.getTime() + 30 * 86_400_000).toISOString(),
-                offline_grace_hours: 72,
-                offline_warning_hours: 12,
-              },
-              signature: `signed-hmac-${licenseChecks}`,
-            },
+            offline_lease: signEd25519Lease({
+              v: 2,
+              user_id: DEMO_USER.id,
+              application_id: 2,
+              device_id: 99,
+              device_extra_id: 'web-offline-reminder-device',
+              plan: 'plus',
+              issued_at: new Date(now.getTime() + licenseChecks * 1000).toISOString(),
+              grace_until: graceUntil,
+              license_expires_at: new Date(now.getTime() + 30 * 86_400_000).toISOString(),
+              offline_grace_hours: 72,
+              offline_warning_hours: 12,
+            }),
           },
           'License is valid for this device.',
           'ok',
@@ -293,25 +307,41 @@ test.describe('Offline-first mode: PIN lock, offline writes, backup export, and 
       localStorage.setItem('ri_ui_lang', 'fr');
     });
 
-    // Helper to adjust the stored lease's grace_until in IndexedDB (keeping the same issued_at)
-    // to simulate time elapsing offline across the 24h -> 12h -> 6h milestones.
+    // Helper to re-sign the stored lease with a new grace_until (preserving issued_at)
+    // to simulate time elapsing offline across the 24h -> 12h -> 6h milestones with valid Ed25519 signature.
     async function setStoredLeaseRemainingHours(hoursLeft: number) {
-      await page.evaluate(async (hrs) => {
+      const existingLease = await page.evaluate(async () => {
+        return await new Promise<any>((resolve, reject) => {
+          const req = indexedDB.open('ride_invoice_offline_v1', 1);
+          req.onerror = () => reject(req.error);
+          req.onsuccess = () => {
+            const db = req.result;
+            const tx = db.transaction('meta', 'readonly');
+            const getReq = tx.objectStore('meta').get('offline_lease');
+            getReq.onsuccess = () => {
+              const res = getReq.result;
+              db.close();
+              resolve(res);
+            };
+            getReq.onerror = () => reject(getReq.error);
+          };
+        });
+      });
+
+      const updatedPayload = {
+        ...existingLease.payload,
+        grace_until: new Date(Date.now() + hoursLeft * 3_600_000).toISOString(),
+      };
+      const signedLease = signEd25519Lease(updatedPayload);
+
+      await page.evaluate(async (lease) => {
         await new Promise<void>((resolve, reject) => {
           const req = indexedDB.open('ride_invoice_offline_v1', 1);
           req.onerror = () => reject(req.error);
           req.onsuccess = () => {
             const db = req.result;
             const tx = db.transaction('meta', 'readwrite');
-            const store = tx.objectStore('meta');
-            const getReq = store.get('offline_lease');
-            getReq.onsuccess = () => {
-              const lease = getReq.result;
-              if (lease && lease.payload) {
-                lease.payload.grace_until = new Date(Date.now() + hrs * 3_600_000).toISOString();
-                store.put(lease, 'offline_lease');
-              }
-            };
+            tx.objectStore('meta').put(lease, 'offline_lease');
             tx.oncomplete = () => {
               db.close();
               resolve();
@@ -320,7 +350,7 @@ test.describe('Offline-first mode: PIN lock, offline writes, backup export, and 
           };
         });
         window.dispatchEvent(new Event('offline'));
-      }, hoursLeft);
+      }, signedLease);
     }
 
     // 1. Load online — NO reminder shown while online
@@ -371,5 +401,34 @@ test.describe('Offline-first mode: PIN lock, offline writes, backup export, and 
     await expect(page.getByText(/Mode hors ligne/i)).toBeVisible();
     await expect(page.getByText(/7[12]h/)).toBeVisible();
     await expect(dialog).toHaveCount(0);
+
+    // 7. Anti-tamper check: editing grace_until directly in IndexedDB WITHOUT a valid Ed25519 signature locks the app!
+    await page.evaluate(async () => {
+      await new Promise<void>((resolve, reject) => {
+        const req = indexedDB.open('ride_invoice_offline_v1', 1);
+        req.onerror = () => reject(req.error);
+        req.onsuccess = () => {
+          const db = req.result;
+          const tx = db.transaction('meta', 'readwrite');
+          const store = tx.objectStore('meta');
+          const getReq = store.get('offline_lease');
+          getReq.onsuccess = () => {
+            const lease = getReq.result;
+            if (lease?.payload) {
+              lease.payload.grace_until = new Date(Date.now() + 365 * 86_400_000).toISOString();
+              store.put(lease, 'offline_lease');
+            }
+          };
+          tx.oncomplete = () => {
+            db.close();
+            resolve();
+          };
+          tx.onerror = () => reject(tx.error);
+        };
+      });
+      window.dispatchEvent(new Event('offline'));
+    });
+
+    await expect(page.getByRole('heading', { name: 'Activer une licence' })).toBeVisible();
   });
 });

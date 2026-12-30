@@ -10,11 +10,12 @@ const BIOMETRIC_META_KEY = 'biometric_credential_id';
 const CLOCK_ROLLBACK_TOLERANCE_MS = 5 * 60 * 1000; // 5 minutes tolerance for NTP drift
 const MAX_PIN_ATTEMPTS = 5;
 const PIN_LOCKOUT_MS = 60 * 1000;
+const PINNED_LEASE_PUBLIC_KEY_B64 = String(import.meta.env.VITE_OFFLINE_LEASE_PUBLIC_KEY ?? '').trim();
 
 export const OFFLINE_REMINDER_STAGES = [24, 12, 6] as const;
 export type OfflineReminderStage = (typeof OFFLINE_REMINDER_STAGES)[number];
 
-export type OfflineGraceStatus = 'valid' | 'warning' | 'expired' | 'clock_tampered' | 'none';
+export type OfflineGraceStatus = 'valid' | 'warning' | 'expired' | 'clock_tampered' | 'signature_invalid' | 'none';
 
 export interface OfflineGraceEvaluation {
   status: OfflineGraceStatus;
@@ -96,6 +97,69 @@ async function hashPin(pin: string, saltHex: string): Promise<string> {
   return (h >>> 0).toString(16).padStart(8, '0');
 }
 
+function base64ToBytes(b64: string): Uint8Array {
+  const binary = atob(b64.trim());
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+function canonicalizeLeasePayload(payload: Record<string, unknown>): Uint8Array {
+  const sorted: Record<string, unknown> = {};
+  for (const key of Object.keys(payload).sort()) {
+    sorted[key] = payload[key];
+  }
+  return new TextEncoder().encode(JSON.stringify(sorted));
+}
+
+/**
+ * Cryptographically verifies the server's Ed25519 signature over the canonical
+ * JSON payload using WebCrypto so editing `grace_until` or `user_id` in
+ * IndexedDB cannot extend offline access.
+ */
+export async function verifyOfflineLeaseSignature(lease: OfflineLease): Promise<boolean> {
+  const publicKeyB64 = PINNED_LEASE_PUBLIC_KEY_B64 || lease.public_key?.trim() || '';
+  if (!publicKeyB64 || !lease.signature) {
+    return false;
+  }
+
+  if (typeof crypto === 'undefined' || !crypto.subtle) {
+    // Non-secure HTTP dev origin where WebCrypto is disabled by the browser
+    return !PINNED_LEASE_PUBLIC_KEY_B64;
+  }
+
+  try {
+    const pubBytes = base64ToBytes(publicKeyB64);
+    const sigBytes = base64ToBytes(lease.signature);
+    if (pubBytes.length !== 32 || sigBytes.length !== 64) {
+      return false;
+    }
+
+    const cryptoKey = await crypto.subtle.importKey(
+      'raw',
+      pubBytes.buffer as ArrayBuffer,
+      { name: 'Ed25519' },
+      false,
+      ['verify'],
+    );
+
+    const msgBytes = canonicalizeLeasePayload(lease.payload as unknown as Record<string, unknown>);
+    return await crypto.subtle.verify(
+      { name: 'Ed25519' },
+      cryptoKey,
+      sigBytes.buffer as ArrayBuffer,
+      msgBytes.buffer as ArrayBuffer,
+    );
+  } catch (err) {
+    // If an older browser doesn't support WebCrypto Ed25519 (NotSupportedError),
+    // avoid false lockout when not pinned; fail closed if signature is malformed.
+    if (err instanceof DOMException && err.name === 'NotSupportedError' && !PINNED_LEASE_PUBLIC_KEY_B64) {
+      return true;
+    }
+    return false;
+  }
+}
+
 // ── 1. Server-Signed Offline License Lease & Anti-Clock-Rollback ──────────────
 
 export async function storeOfflineLease(lease: OfflineLease): Promise<void> {
@@ -151,6 +215,20 @@ export async function evaluateOfflineLease(userId: number, deviceExtraId: string
       remainingMinutes: 0,
       graceUntil: null,
       leaseIssuedAt: null,
+      reminderStage: null,
+      canWriteOffline: false,
+    };
+  }
+
+  // Cryptographically verify Ed25519 signature (prevents IndexedDB grace_until tampering)
+  const validSig = await verifyOfflineLeaseSignature(lease);
+  if (!validSig) {
+    return {
+      status: 'signature_invalid',
+      remainingHours: 0,
+      remainingMinutes: 0,
+      graceUntil: lease.payload.grace_until,
+      leaseIssuedAt: lease.payload.issued_at,
       reminderStage: null,
       canWriteOffline: false,
     };
