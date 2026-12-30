@@ -214,4 +214,162 @@ test.describe('Offline-first mode: PIN lock, offline writes, backup export, and 
     expect(syncedDocs[0].auto_issue).toBe(true);
     await expect(page.getByText(/En attente de synchronisation:\s*0/i)).toBeVisible();
   });
+
+  test('shows staged reminders at 24h, 12h, and 6h offline, and resets countdown + reminders upon returning online', async ({
+    page,
+    context,
+  }) => {
+    let isOffline = false;
+    let licenseChecks = 0;
+    // Start with a lease that has 20h left so going offline triggers the 24h reminder first
+    let nextGraceHours = 20;
+
+    await page.route('**/api/**', async (route) => {
+      if (isOffline) {
+        return route.abort('internetdisconnected');
+      }
+      const req = route.request();
+      const path = new URL(req.url()).pathname;
+
+      const ok = (data: unknown, message: string | null = null, status = 'success', code = 200) =>
+        route.fulfill({
+          status: code,
+          contentType: 'application/json',
+          body: JSON.stringify({ status, message, data }),
+        });
+
+      if (path === '/api/license/status') {
+        licenseChecks++;
+        const now = new Date();
+        const graceUntil = new Date(now.getTime() + nextGraceHours * 3_600_000).toISOString();
+        return ok(
+          {
+            license_feature_enabled: true,
+            plan: 'plus',
+            is_trial: false,
+            expired_at: new Date(now.getTime() + 30 * 86_400_000).toISOString(),
+            offline_grace_period_hours: 72,
+            offline_warning_hours: 12,
+            offline_lease: {
+              payload: {
+                v: 1,
+                user_id: DEMO_USER.id,
+                application_id: 2,
+                device_id: 99,
+                device_extra_id: 'web-offline-reminder-device',
+                plan: 'plus',
+                issued_at: new Date(now.getTime() + licenseChecks * 1000).toISOString(),
+                grace_until: graceUntil,
+                license_expires_at: new Date(now.getTime() + 30 * 86_400_000).toISOString(),
+                offline_grace_hours: 72,
+                offline_warning_hours: 12,
+              },
+              signature: `signed-hmac-${licenseChecks}`,
+            },
+          },
+          'License is valid for this device.',
+          'ok',
+        );
+      }
+
+      if (path === '/api/ride-invoice/dashboard/summary') {
+        return ok({
+          onboarding: { has_company_profile: true, has_documents: true },
+          revenue: { total_ht: 0, total_vat: 0, total_ttc: 0, collected_ttc: 0, unpaid_ttc: 0 },
+          expenses: { total_ht: 0, total_vat: 0, total_ttc: 0 },
+          net_profit_ht: 0,
+          document_counts: { quotes: 0, order_forms: 0, invoices: 0, credit_notes: 0 },
+          upcoming_rides: [],
+        });
+      }
+
+      return ok({});
+    });
+
+    await page.addInitScript(() => {
+      localStorage.setItem('ri_access_token', 'mock-token-reminders');
+      localStorage.setItem('ri_user', JSON.stringify({ id: 27, name: 'Ali Laiche (VTC)', email: 'multi@demo.test' }));
+      localStorage.setItem('ri_device_id', 'web-offline-reminder-device');
+      localStorage.setItem('ri_ui_lang', 'fr');
+    });
+
+    // Helper to adjust the stored lease's grace_until in IndexedDB (keeping the same issued_at)
+    // to simulate time elapsing offline across the 24h -> 12h -> 6h milestones.
+    async function setStoredLeaseRemainingHours(hoursLeft: number) {
+      await page.evaluate(async (hrs) => {
+        await new Promise<void>((resolve, reject) => {
+          const req = indexedDB.open('ride_invoice_offline_v1', 1);
+          req.onerror = () => reject(req.error);
+          req.onsuccess = () => {
+            const db = req.result;
+            const tx = db.transaction('meta', 'readwrite');
+            const store = tx.objectStore('meta');
+            const getReq = store.get('offline_lease');
+            getReq.onsuccess = () => {
+              const lease = getReq.result;
+              if (lease && lease.payload) {
+                lease.payload.grace_until = new Date(Date.now() + hrs * 3_600_000).toISOString();
+                store.put(lease, 'offline_lease');
+              }
+            };
+            tx.oncomplete = () => {
+              db.close();
+              resolve();
+            };
+            tx.onerror = () => reject(tx.error);
+          };
+        });
+        window.dispatchEvent(new Event('offline'));
+      }, hoursLeft);
+    }
+
+    // 1. Load online — NO reminder shown while online
+    await page.goto('/dashboard');
+    await expect(page.getByRole('heading', { name: 'Accueil' })).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+
+    // 2. Go offline with 20h remaining -> 24h reminder dialog triggers!
+    isOffline = true;
+    await context.setOffline(true);
+    await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText(/moins de 24h restantes/i)).toBeVisible();
+
+    // Dismiss 24h reminder -> stays hidden while still at 18h remaining
+    await dialog.getByRole('button', { name: /Me rappeler plus tard/i }).click();
+    await expect(dialog).toHaveCount(0);
+    await setStoredLeaseRemainingHours(18);
+    await expect(dialog).toHaveCount(0);
+
+    // 3. Cross below 12h (10h remaining) -> 12h reminder triggers again!
+    await setStoredLeaseRemainingHours(10);
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText(/moins de 12h restantes/i)).toBeVisible();
+    await dialog.getByRole('button', { name: /Me rappeler plus tard/i }).click();
+    await expect(dialog).toHaveCount(0);
+
+    // 4. Cross below 6h (4h remaining) -> urgent 6h reminder triggers!
+    await setStoredLeaseRemainingHours(4);
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText(/Urgent : moins de 6h hors ligne restantes/i)).toBeVisible();
+
+    // 5. Return ONLINE -> fresh 72h lease issued, reminder disappears & countdown restarts!
+    nextGraceHours = 72;
+    isOffline = false;
+    await context.setOffline(false);
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+
+    await expect(dialog).toHaveCount(0);
+    await expect.poll(() => licenseChecks, { timeout: 6000 }).toBeGreaterThanOrEqual(2);
+
+    // 6. Go offline again right after renewing online -> full 72h countdown, NO reminder dialog!
+    isOffline = true;
+    await context.setOffline(true);
+    await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+    await expect(page.getByText(/Mode hors ligne/i)).toBeVisible();
+    await expect(page.getByText(/7[12]h/)).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+  });
 });

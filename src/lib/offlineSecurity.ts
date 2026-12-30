@@ -3,6 +3,7 @@ import { offlineDb } from './offlineDb';
 
 const LEASE_META_KEY = 'offline_lease';
 const CLOCK_META_KEY = 'monotonic_clock_ms';
+const REMINDER_ACK_META_KEY = 'offline_reminder_ack';
 const PIN_META_KEY = 'app_pin_config';
 const BIOMETRIC_META_KEY = 'biometric_credential_id';
 
@@ -10,13 +11,24 @@ const CLOCK_ROLLBACK_TOLERANCE_MS = 5 * 60 * 1000; // 5 minutes tolerance for NT
 const MAX_PIN_ATTEMPTS = 5;
 const PIN_LOCKOUT_MS = 60 * 1000;
 
+export const OFFLINE_REMINDER_STAGES = [24, 12, 6] as const;
+export type OfflineReminderStage = (typeof OFFLINE_REMINDER_STAGES)[number];
+
 export type OfflineGraceStatus = 'valid' | 'warning' | 'expired' | 'clock_tampered' | 'none';
 
 export interface OfflineGraceEvaluation {
   status: OfflineGraceStatus;
   remainingHours: number;
+  remainingMinutes: number;
   graceUntil: string | null;
+  leaseIssuedAt: string | null;
+  reminderStage: OfflineReminderStage | null;
   canWriteOffline: boolean;
+}
+
+interface ReminderAck {
+  leaseIssuedAt: string;
+  ackedStage: OfflineReminderStage;
 }
 
 interface PinConfig {
@@ -88,6 +100,8 @@ async function hashPin(pin: string, saltHex: string): Promise<string> {
 
 export async function storeOfflineLease(lease: OfflineLease): Promise<void> {
   await offlineDb.setMeta(LEASE_META_KEY, lease);
+  // Reset staged reminders whenever a fresh online lease is issued (login / reconnect)
+  await offlineDb.deleteMeta(REMINDER_ACK_META_KEY);
   const nowMs = Date.now();
   const prevMs = (await offlineDb.getMeta<number>(CLOCK_META_KEY)) ?? 0;
   await offlineDb.setMeta(CLOCK_META_KEY, Math.max(nowMs, prevMs));
@@ -95,17 +109,51 @@ export async function storeOfflineLease(lease: OfflineLease): Promise<void> {
 
 export async function clearOfflineLease(): Promise<void> {
   await offlineDb.deleteMeta(LEASE_META_KEY);
+  await offlineDb.deleteMeta(REMINDER_ACK_META_KEY);
+}
+
+export function getReminderStageForHours(remainingHours: number): OfflineReminderStage | null {
+  if (remainingHours <= 0) return null;
+  if (remainingHours <= 6) return 6;
+  if (remainingHours <= 12) return 12;
+  if (remainingHours <= 24) return 24;
+  return null;
+}
+
+export function formatRemainingOfflineTime(remainingMinutes: number): string {
+  const safe = Math.max(0, Math.floor(remainingMinutes));
+  const hours = Math.floor(safe / 60);
+  const mins = safe % 60;
+  if (hours <= 0) return `${Math.max(1, mins)} min`;
+  if (mins === 0) return `${hours}h`;
+  return `${hours}h ${String(mins).padStart(2, '0')}m`;
 }
 
 export async function evaluateOfflineLease(userId: number, deviceExtraId: string): Promise<OfflineGraceEvaluation> {
   const lease = await offlineDb.getMeta<OfflineLease>(LEASE_META_KEY);
   if (!lease || !lease.payload || !lease.signature) {
-    return { status: 'none', remainingHours: 0, graceUntil: null, canWriteOffline: false };
+    return {
+      status: 'none',
+      remainingHours: 0,
+      remainingMinutes: 0,
+      graceUntil: null,
+      leaseIssuedAt: null,
+      reminderStage: null,
+      canWriteOffline: false,
+    };
   }
 
   // Bind lease strictly to the logged-in user and browser device
   if (lease.payload.user_id !== userId || lease.payload.device_extra_id !== deviceExtraId) {
-    return { status: 'none', remainingHours: 0, graceUntil: null, canWriteOffline: false };
+    return {
+      status: 'none',
+      remainingHours: 0,
+      remainingMinutes: 0,
+      graceUntil: null,
+      leaseIssuedAt: null,
+      reminderStage: null,
+      canWriteOffline: false,
+    };
   }
 
   const nowMs = Date.now();
@@ -116,7 +164,10 @@ export async function evaluateOfflineLease(userId: number, deviceExtraId: string
     return {
       status: 'clock_tampered',
       remainingHours: 0,
+      remainingMinutes: 0,
       graceUntil: lease.payload.grace_until,
+      leaseIssuedAt: lease.payload.issued_at,
+      reminderStage: null,
       canWriteOffline: false,
     };
   }
@@ -133,20 +184,56 @@ export async function evaluateOfflineLease(userId: number, deviceExtraId: string
     return {
       status: 'expired',
       remainingHours: 0,
+      remainingMinutes: 0,
       graceUntil: lease.payload.grace_until,
+      leaseIssuedAt: lease.payload.issued_at,
+      reminderStage: null,
       canWriteOffline: false,
     };
   }
 
-  const remainingHours = Math.max(0, Math.round(((effectiveDeadlineMs - nowMs) / 3_600_000) * 10) / 10);
-  const warningHours = lease.payload.offline_warning_hours ?? 12;
+  const remainingMs = Math.max(0, effectiveDeadlineMs - nowMs);
+  const remainingMinutes = Math.ceil(remainingMs / 60_000);
+  const remainingHours = Math.max(0, Math.round((remainingMs / 3_600_000) * 10) / 10);
+  const warningHours = Math.max(24, lease.payload.offline_warning_hours ?? 12);
+  const reminderStage = getReminderStageForHours(remainingMs / 3_600_000);
 
   return {
     status: remainingHours <= warningHours ? 'warning' : 'valid',
     remainingHours,
+    remainingMinutes,
     graceUntil: lease.payload.grace_until,
+    leaseIssuedAt: lease.payload.issued_at,
+    reminderStage,
     canWriteOffline: true,
   };
+}
+
+export async function shouldShowOfflineReminder(
+  evalResult: OfflineGraceEvaluation,
+): Promise<OfflineReminderStage | null> {
+  if (!evalResult.canWriteOffline || !evalResult.reminderStage || !evalResult.leaseIssuedAt) {
+    return null;
+  }
+  const ack = await offlineDb.getMeta<ReminderAck>(REMINDER_ACK_META_KEY);
+  if (!ack || ack.leaseIssuedAt !== evalResult.leaseIssuedAt) {
+    return evalResult.reminderStage;
+  }
+  // Re-remind whenever remaining time crosses into a more urgent stage (24 -> 12 -> 6)
+  if (evalResult.reminderStage < ack.ackedStage) {
+    return evalResult.reminderStage;
+  }
+  return null;
+}
+
+export async function acknowledgeOfflineReminder(
+  leaseIssuedAt: string,
+  stage: OfflineReminderStage,
+): Promise<void> {
+  await offlineDb.setMeta<ReminderAck>(REMINDER_ACK_META_KEY, {
+    leaseIssuedAt,
+    ackedStage: stage,
+  });
 }
 
 // ── 2. Quick Offline PIN Unlock ───────────────────────────────────────────────

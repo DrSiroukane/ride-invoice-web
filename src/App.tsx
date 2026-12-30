@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Building2,
   Calculator,
+  Clock,
   CloudOff,
   Download,
   FileText,
@@ -25,10 +27,14 @@ import {
 } from './lib/api';
 import { t } from './lib/i18n';
 import {
+  acknowledgeOfflineReminder,
   evaluateOfflineLease,
+  formatRemainingOfflineTime,
   getPinStatus,
   hasBiometricEnabled,
+  shouldShowOfflineReminder,
   type OfflineGraceEvaluation,
+  type OfflineReminderStage,
 } from './lib/offlineSecurity';
 import { subscribeOutbox } from './lib/offlineSync';
 import { useLocationSync, type AppTab, type AuthMode } from './lib/router';
@@ -71,8 +77,101 @@ export default function App() {
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [syncingNow, setSyncingNow] = useState(false);
   const [offlineGrace, setOfflineGrace] = useState<OfflineGraceEvaluation | null>(null);
+  const [activeReminderStage, setActiveReminderStage] = useState<OfflineReminderStage | null>(null);
+  const [checkingReconnect, setCheckingReconnect] = useState(false);
+  const [reconnectNotice, setReconnectNotice] = useState<string | null>(null);
+  const lastLeaseRefreshAtRef = useRef<number>(0);
 
   const setTab = (next: Tab) => navigate(`/${next}`);
+
+  const evaluateOfflineAndReminders = useCallback(async () => {
+    const cur = getStoredUser();
+    if (!cur || !getStoredToken()) {
+      setOfflineGrace(null);
+      setActiveReminderStage(null);
+      return;
+    }
+
+    // Never show offline reconnect reminders while online
+    if (navigator.onLine) {
+      setActiveReminderStage(null);
+      setReconnectNotice(null);
+      return;
+    }
+
+    const leaseEval = await evaluateOfflineLease(cur.id, getDeviceId());
+    setOfflineGrace(leaseEval);
+
+    if (leaseEval.status === 'expired' || leaseEval.status === 'clock_tampered') {
+      setActiveReminderStage(null);
+      setLicenseReason({
+        status: leaseEval.status === 'clock_tampered' ? 'clock_tampered' : 'offline_expired',
+        message:
+          leaseEval.status === 'clock_tampered'
+            ? t(lang, 'offlineClockTampered')
+            : t(lang, 'offlineGraceExpired'),
+      });
+      setLicenseState('required');
+      return;
+    }
+
+    const stage = await shouldShowOfflineReminder(leaseEval);
+    if (stage) {
+      setActiveReminderStage(stage);
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        const titleKey =
+          stage === 6
+            ? 'offlineReminderTitle6'
+            : stage === 12
+              ? 'offlineReminderTitle12'
+              : 'offlineReminderTitle24';
+        try {
+          new Notification(t(lang, titleKey), { body: t(lang, 'offlineReminderBody') });
+        } catch {
+          // Ignore notification errors in restricted browser contexts
+        }
+      }
+    }
+  }, [lang]);
+
+  // Silently renews the server-signed offline lease while online so that each
+  // time the user goes offline, their 3–7 day countdown starts fresh from then.
+  const refreshOfflineLeaseSilently = useCallback(async (): Promise<boolean> => {
+    if (!getStoredToken() || !navigator.onLine) {
+      return false;
+    }
+    try {
+      const res = await api.checkLicenseStatus();
+      if (res.status === 'ok') {
+        lastLeaseRefreshAtRef.current = Date.now();
+        markLicenseVerified(res.data?.offline_grace_period_hours ?? 72);
+        setPlanBadge(res.data?.plan || (res.data?.is_trial ? 'trial' : null));
+        setLicenseExpiresAt(res.data?.expired_at ?? null);
+        setOfflineGrace(null);
+        setActiveReminderStage(null);
+        setReconnectNotice(null);
+        setLicenseState('ok');
+        return true;
+      }
+      clearLicenseVerification();
+      setActiveReminderStage(null);
+      setLicenseReason({
+        status: res.status,
+        message: res.message,
+        availableLicenses: res.data?.availableLicenses ?? [],
+      });
+      setLicenseState('required');
+      return false;
+    } catch (err: any) {
+      if (err?.status === 401 || err?.code === 'wrong_application_account' || err?.code === 'token_device_mismatch') {
+        clearAuth();
+        setUser(null);
+        setActiveReminderStage(null);
+        navigate('/login', true);
+      }
+      return false;
+    }
+  }, [navigate]);
 
   useEffect(() => {
     localStorage.setItem('ri_ui_lang', lang);
@@ -95,22 +194,32 @@ export default function App() {
   useEffect(() => {
     const onOnline = () => {
       setOffline(false);
-      // Automatically replay queued offline records as soon as signal returns
+      setActiveReminderStage(null);
+      setReconnectNotice(null);
+      // Automatically replay queued offline records and restart a fresh offline lease
       if (getStoredToken()) {
         setSyncingNow(true);
         void api
           .syncPendingOutbox()
           .finally(() => {
             setSyncingNow(false);
-            void verifyLicense();
+            void refreshOfflineLeaseSilently();
           });
       }
     };
     const onOffline = () => {
       setOffline(true);
-      const cur = getStoredUser();
-      if (cur) {
-        void evaluateOfflineLease(cur.id, getDeviceId()).then(setOfflineGrace);
+      void evaluateOfflineAndReminders();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible' || !getStoredToken()) return;
+      if (navigator.onLine) {
+        // Keep the signed lease fresh while online so offline grace always starts from go-offline time
+        if (Date.now() - lastLeaseRefreshAtRef.current > 5 * 60_000) {
+          void refreshOfflineLeaseSilently();
+        }
+      } else {
+        void evaluateOfflineAndReminders();
       }
     };
     const onInstall = (e: Event) => {
@@ -119,15 +228,32 @@ export default function App() {
     };
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('beforeinstallprompt', onInstall);
     const unsubscribeOutbox = subscribeOutbox((items) => setPendingSyncCount(items.length));
+
+    // Periodic heartbeat: while online refresh lease every 30m (resets offline window);
+    // while offline check 24h / 12h / 6h reminder thresholds every 60s.
+    const tick = window.setInterval(() => {
+      if (!getStoredToken()) return;
+      if (navigator.onLine) {
+        if (document.visibilityState === 'visible' && Date.now() - lastLeaseRefreshAtRef.current > 30 * 60_000) {
+          void refreshOfflineLeaseSilently();
+        }
+      } else {
+        void evaluateOfflineAndReminders();
+      }
+    }, 60_000);
+
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('beforeinstallprompt', onInstall);
+      window.clearInterval(tick);
       unsubscribeOutbox();
     };
-  }, []);
+  }, [evaluateOfflineAndReminders, refreshOfflineLeaseSilently]);
 
   // Check if user enabled quick PIN or Biometric unlock on app reopen
   useEffect(() => {
@@ -167,9 +293,12 @@ export default function App() {
     try {
       const res = await api.checkLicenseStatus();
       if (res.status === 'ok') {
+        lastLeaseRefreshAtRef.current = Date.now();
         markLicenseVerified(res.data?.offline_grace_period_hours ?? 72);
         setPlanBadge(res.data?.plan || (res.data?.is_trial ? 'trial' : null));
         setLicenseExpiresAt(res.data?.expired_at ?? null);
+        setOfflineGrace(null);
+        setActiveReminderStage(null);
         setLicenseState('ok');
       } else {
         clearLicenseVerification();
@@ -191,6 +320,10 @@ export default function App() {
         setOfflineGrace(leaseEval);
         if ((leaseEval && (leaseEval.status === 'valid' || leaseEval.status === 'warning')) || isWithinOfflineLicenseGrace()) {
           setLicenseState('ok');
+          if (leaseEval) {
+            const stage = await shouldShowOfflineReminder(leaseEval);
+            if (stage) setActiveReminderStage(stage);
+          }
         } else {
           setLicenseReason({
             status: leaseEval?.status === 'clock_tampered' ? 'clock_tampered' : 'offline_expired',
@@ -271,7 +404,14 @@ export default function App() {
       <AppLockScreen
         lang={lang}
         user={user}
-        onUnlocked={() => setAppLocked(false)}
+        onUnlocked={() => {
+          setAppLocked(false);
+          if (!navigator.onLine) {
+            void evaluateOfflineAndReminders();
+          } else {
+            void refreshOfflineLeaseSilently();
+          }
+        }}
         onLogout={() => void handleLogout()}
       />
     );
@@ -301,13 +441,113 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      {offline && activeReminderStage && offlineGrace?.leaseIssuedAt && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-5 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div
+                className={`h-10 w-10 rounded-xl flex items-center justify-center shrink-0 ${
+                  activeReminderStage === 6
+                    ? 'bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300'
+                    : activeReminderStage === 12
+                      ? 'bg-orange-100 text-orange-700 dark:bg-orange-950 dark:text-orange-300'
+                      : 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300'
+                }`}
+              >
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1 space-y-1">
+                <h3 className="text-base font-bold text-slate-900 dark:text-white leading-snug">
+                  {activeReminderStage === 6
+                    ? t(lang, 'offlineReminderTitle6')
+                    : activeReminderStage === 12
+                      ? t(lang, 'offlineReminderTitle12')
+                      : t(lang, 'offlineReminderTitle24')}
+                </h3>
+                <div className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  <Clock className="h-3.5 w-3.5" />
+                  <span>
+                    {t(lang, 'offlineRemainingLabel')}: {formatRemainingOfflineTime(offlineGrace.remainingMinutes)}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              {t(lang, 'offlineReminderBody')}
+            </p>
+
+            {reconnectNotice && (
+              <div className="rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+                {reconnectNotice}
+              </div>
+            )}
+
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={async () => {
+                  const issuedAt = offlineGrace.leaseIssuedAt;
+                  if (issuedAt) {
+                    await acknowledgeOfflineReminder(issuedAt, activeReminderStage);
+                  }
+                  setActiveReminderStage(null);
+                  setReconnectNotice(null);
+                }}
+                className="rounded-xl border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                {t(lang, 'offlineReminderLater')}
+              </button>
+              <button
+                type="button"
+                disabled={checkingReconnect}
+                onClick={async () => {
+                  setCheckingReconnect(true);
+                  setReconnectNotice(null);
+                  try {
+                    const refreshed = await refreshOfflineLeaseSilently();
+                    if (!refreshed) {
+                      setReconnectNotice(t(lang, 'offlineStillOffline'));
+                    }
+                  } finally {
+                    setCheckingReconnect(false);
+                  }
+                }}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-white disabled:opacity-50 ${
+                  activeReminderStage === 6
+                    ? 'bg-red-600 hover:bg-red-700'
+                    : activeReminderStage === 12
+                      ? 'bg-orange-600 hover:bg-orange-700'
+                      : 'bg-emerald-600 hover:bg-emerald-700'
+                }`}
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${checkingReconnect ? 'animate-spin' : ''}`} />
+                {t(lang, 'offlineReminderReconnect')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {offline && (
-        <div className="bg-amber-600 text-white text-xs font-medium px-4 py-1.5 flex flex-wrap items-center justify-center gap-2">
+        <div
+          className={`text-white text-xs font-medium px-4 py-1.5 flex flex-wrap items-center justify-center gap-2 ${
+            offlineGrace?.reminderStage === 6
+              ? 'bg-red-600'
+              : offlineGrace?.reminderStage === 12
+                ? 'bg-orange-600'
+                : 'bg-amber-600'
+          }`}
+        >
           <WifiOff className="h-3.5 w-3.5 shrink-0" />
           <span>{t(lang, 'offlineBanner')}</span>
-          {offlineGrace && offlineGrace.remainingHours > 0 && (
-            <span className="rounded-full bg-amber-800/60 px-2 py-0.5 text-[10px] font-bold">
-              {offlineGrace.remainingHours}h
+          {offlineGrace && offlineGrace.remainingMinutes > 0 && (
+            <span className="rounded-full bg-black/25 px-2 py-0.5 text-[10px] font-bold whitespace-nowrap">
+              {formatRemainingOfflineTime(offlineGrace.remainingMinutes)}
             </span>
           )}
         </div>
