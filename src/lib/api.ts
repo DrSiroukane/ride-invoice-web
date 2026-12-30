@@ -17,7 +17,39 @@ export const PACKAGE_ID = import.meta.env.VITE_PACKAGE_ID || 'com.siroukane.ride
 const TOKEN_KEY = 'ri_access_token';
 const USER_KEY = 'ri_user';
 const DEVICE_KEY = 'ri_device_id';
+const LICENSE_VERIFIED_KEY = 'ri_license_verified_at';
+const LICENSE_GRACE_HOURS_KEY = 'ri_license_grace_hours';
 const PDF_CACHE_NAME = 'ride-invoice-pdfs-v1';
+
+type SecurityHandlers = {
+  onUnauthorized?: () => void;
+  onLicenseRequired?: (message?: string) => void;
+};
+
+let securityHandlers: SecurityHandlers = {};
+
+export function setSecurityHandlers(handlers: SecurityHandlers): void {
+  securityHandlers = handlers;
+}
+
+export function markLicenseVerified(offlineGraceHours = 72): void {
+  localStorage.setItem(LICENSE_VERIFIED_KEY, String(Date.now()));
+  localStorage.setItem(LICENSE_GRACE_HOURS_KEY, String(Math.max(1, offlineGraceHours)));
+}
+
+export function clearLicenseVerification(): void {
+  localStorage.removeItem(LICENSE_VERIFIED_KEY);
+  localStorage.removeItem(LICENSE_GRACE_HOURS_KEY);
+}
+
+export function isWithinOfflineLicenseGrace(): boolean {
+  const verifiedAt = Number(localStorage.getItem(LICENSE_VERIFIED_KEY) || '0');
+  if (!verifiedAt || Number.isNaN(verifiedAt)) return false;
+  const graceHours = Number(localStorage.getItem(LICENSE_GRACE_HOURS_KEY) || '72');
+  const maxAgeMs = Math.max(1, graceHours) * 60 * 60 * 1000;
+  const elapsed = Date.now() - verifiedAt;
+  return elapsed >= 0 && elapsed < maxAgeMs;
+}
 
 export function getDeviceId(): string {
   let id = localStorage.getItem(DEVICE_KEY);
@@ -52,6 +84,7 @@ export function saveAuth(token: string, user: User): void {
 export function clearAuth(): void {
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(USER_KEY);
+  clearLicenseVerification();
 }
 
 export class ApiError extends Error {
@@ -146,7 +179,19 @@ async function requestJson<T>(
       ? Object.values(json.errors).flat().find((v): v is string => typeof v === 'string')
       : undefined;
     const message = firstFieldError || json?.message || `HTTP ${resp.status}`;
-    throw new ApiError(message, resp.status, json?.code || json?.status);
+    const code = json?.code || json?.status;
+
+    if (includeAuth) {
+      if (resp.status === 401 || code === 'wrong_application_account' || code === 'token_device_mismatch') {
+        clearAuth();
+        securityHandlers.onUnauthorized?.();
+      } else if (resp.status === 403 && code === 'license_required') {
+        clearLicenseVerification();
+        securityHandlers.onLicenseRequired?.(message);
+      }
+    }
+
+    throw new ApiError(message, resp.status, code);
   }
 
   return json as T;

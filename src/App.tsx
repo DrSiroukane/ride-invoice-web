@@ -10,7 +10,16 @@ import {
   Users,
   WifiOff,
 } from 'lucide-react';
-import { api, clearAuth, getStoredToken, getStoredUser } from './lib/api';
+import {
+  api,
+  clearAuth,
+  clearLicenseVerification,
+  getStoredToken,
+  getStoredUser,
+  isWithinOfflineLicenseGrace,
+  markLicenseVerified,
+  setSecurityHandlers,
+} from './lib/api';
 import { t } from './lib/i18n';
 import { useLocationSync, type AppTab, type AuthMode } from './lib/router';
 import type { LicenseStatusData, UiLang, User } from './types';
@@ -84,6 +93,21 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    setSecurityHandlers({
+      onUnauthorized: () => {
+        setUser(null);
+        setPlanBadge(null);
+        navigate('/login', true);
+      },
+      onLicenseRequired: (message) => {
+        setLicenseReason({ status: 'license_required', message });
+        setLicenseState('required');
+      },
+    });
+    return () => setSecurityHandlers({});
+  }, [navigate]);
+
   async function verifyLicense() {
     if (!getStoredToken()) {
       setLicenseState('ok');
@@ -93,10 +117,12 @@ export default function App() {
     try {
       const res = await api.checkLicenseStatus();
       if (res.status === 'ok') {
+        markLicenseVerified(res.data?.offline_grace_period_hours ?? 72);
         setPlanBadge(res.data?.plan || (res.data?.is_trial ? 'trial' : null));
         setLicenseExpiresAt(res.data?.expired_at ?? null);
         setLicenseState('ok');
       } else {
+        clearLicenseVerification();
         setLicenseReason({
           status: res.status,
           message: res.message,
@@ -105,12 +131,13 @@ export default function App() {
         setLicenseState('required');
       }
     } catch (err: any) {
-      if (err?.status === 401 || err?.code === 'wrong_application_account') {
+      if (err?.status === 401 || err?.code === 'wrong_application_account' || err?.code === 'token_device_mismatch') {
         clearAuth();
         setUser(null);
         navigate('/login', true);
-      } else if (!navigator.onLine) {
-        // Offline tolerance: let driver open cached PDFs
+      } else if (!navigator.onLine && isWithinOfflineLicenseGrace()) {
+        // Strict offline grace: only allow cached read-only access when this browser
+        // recently passed a server license check within offline_grace_period_hours.
         setLicenseState('ok');
       } else {
         setLicenseState('required');

@@ -13,6 +13,8 @@ export interface LicenseStatusData {
   plan?: string | null;
   is_trial?: boolean;
   expired_at?: string | null;
+  offline_grace_period_hours?: number;
+  offline_warning_hours?: number;
   availableLicenses?: Array<{
     id: number;
     license_key?: string;
