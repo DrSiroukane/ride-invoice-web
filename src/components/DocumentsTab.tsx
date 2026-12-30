@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { t } from '../lib/i18n';
+import { openOfflineBonPrintView } from '../lib/offlineSync';
 import { calculateDrivingRoute, type GeoPlace } from '../lib/routing';
 import type { CompanyProfile, DocLang, InvoiceClient, RideDocument, RideDriver, UiLang } from '../types';
 import { AddressAutocompleteInput } from './AddressAutocompleteInput';
@@ -84,6 +85,11 @@ export function DocumentsTab({ lang, search = '', onClearQuery }: Props) {
   }, [filter]);
 
   async function openPdf(doc: RideDocument) {
+    if (doc._offline_pending || doc.id < 0) {
+      const comp = companies.find((c) => c.id === doc.company_profile_id) || companies.find((c) => c.is_default) || companies[0];
+      openOfflineBonPrintView(doc, comp);
+      return;
+    }
     setBusyPdfId(doc.id);
     setError(null);
     try {
@@ -399,6 +405,11 @@ export function DocumentsTab({ lang, search = '', onClearQuery }: Props) {
                         {doc.type.replace('_', ' ')} · {doc.status}
                         {doc.document_language ? ` · ${doc.document_language}` : ''}
                       </span>
+                      {(doc._offline_pending || doc.id < 0) && (
+                        <span className="whitespace-nowrap rounded-full bg-amber-100 dark:bg-amber-950 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                          {t(lang, 'offlinePendingBadge')}
+                        </span>
+                      )}
                     </div>
                     {clientName && (
                       <div className="text-sm font-medium text-slate-700 dark:text-slate-200 mt-1">

@@ -2,10 +2,12 @@ import { useEffect, useState } from 'react';
 import {
   Building2,
   Calculator,
+  CloudOff,
   Download,
   FileText,
   Home,
   Loader2,
+  RefreshCw,
   UserCircle,
   Users,
   WifiOff,
@@ -14,6 +16,7 @@ import {
   api,
   clearAuth,
   clearLicenseVerification,
+  getDeviceId,
   getStoredToken,
   getStoredUser,
   isWithinOfflineLicenseGrace,
@@ -21,8 +24,16 @@ import {
   setSecurityHandlers,
 } from './lib/api';
 import { t } from './lib/i18n';
+import {
+  evaluateOfflineLease,
+  getPinStatus,
+  hasBiometricEnabled,
+  type OfflineGraceEvaluation,
+} from './lib/offlineSecurity';
+import { subscribeOutbox } from './lib/offlineSync';
 import { useLocationSync, type AppTab, type AuthMode } from './lib/router';
 import type { LicenseStatusData, UiLang, User } from './types';
+import { AppLockScreen } from './components/AppLockScreen';
 import { AuthView } from './components/AuthView';
 import { LicenseGateView } from './components/LicenseGateView';
 import { DashboardTab } from './components/DashboardTab';
@@ -55,6 +66,11 @@ export default function App() {
   const [licenseExpiresAt, setLicenseExpiresAt] = useState<string | null>(null);
   const [offline, setOffline] = useState(!navigator.onLine);
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [appLocked, setAppLocked] = useState(false);
+  const [lockChecked, setLockChecked] = useState(false);
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [syncingNow, setSyncingNow] = useState(false);
+  const [offlineGrace, setOfflineGrace] = useState<OfflineGraceEvaluation | null>(null);
 
   const setTab = (next: Tab) => navigate(`/${next}`);
 
@@ -77,8 +93,26 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
-    const onOnline = () => setOffline(false);
-    const onOffline = () => setOffline(true);
+    const onOnline = () => {
+      setOffline(false);
+      // Automatically replay queued offline records as soon as signal returns
+      if (getStoredToken()) {
+        setSyncingNow(true);
+        void api
+          .syncPendingOutbox()
+          .finally(() => {
+            setSyncingNow(false);
+            void verifyLicense();
+          });
+      }
+    };
+    const onOffline = () => {
+      setOffline(true);
+      const cur = getStoredUser();
+      if (cur) {
+        void evaluateOfflineLease(cur.id, getDeviceId()).then(setOfflineGrace);
+      }
+    };
     const onInstall = (e: Event) => {
       e.preventDefault();
       setInstallPrompt(e as BeforeInstallPromptEvent);
@@ -86,12 +120,28 @@ export default function App() {
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
     window.addEventListener('beforeinstallprompt', onInstall);
+    const unsubscribeOutbox = subscribeOutbox((items) => setPendingSyncCount(items.length));
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
       window.removeEventListener('beforeinstallprompt', onInstall);
+      unsubscribeOutbox();
     };
   }, []);
+
+  // Check if user enabled quick PIN or Biometric unlock on app reopen
+  useEffect(() => {
+    if (!user) {
+      setAppLocked(false);
+      setLockChecked(true);
+      return;
+    }
+    (async () => {
+      const [pinInfo, bio] = await Promise.all([getPinStatus(), hasBiometricEnabled()]);
+      setAppLocked(pinInfo.enabled || bio);
+      setLockChecked(true);
+    })();
+  }, [user?.id]);
 
   useEffect(() => {
     setSecurityHandlers({
@@ -135,10 +185,22 @@ export default function App() {
         clearAuth();
         setUser(null);
         navigate('/login', true);
-      } else if (!navigator.onLine && isWithinOfflineLicenseGrace()) {
-        // Strict offline grace: only allow cached read-only access when this browser
-        // recently passed a server license check within offline_grace_period_hours.
-        setLicenseState('ok');
+      } else if (!navigator.onLine) {
+        const cur = getStoredUser();
+        const leaseEval = cur ? await evaluateOfflineLease(cur.id, getDeviceId()) : null;
+        setOfflineGrace(leaseEval);
+        if ((leaseEval && (leaseEval.status === 'valid' || leaseEval.status === 'warning')) || isWithinOfflineLicenseGrace()) {
+          setLicenseState('ok');
+        } else {
+          setLicenseReason({
+            status: leaseEval?.status === 'clock_tampered' ? 'clock_tampered' : 'offline_expired',
+            message:
+              leaseEval?.status === 'clock_tampered'
+                ? t(lang, 'offlineClockTampered')
+                : t(lang, 'offlineGraceExpired'),
+          });
+          setLicenseState('required');
+        }
       } else {
         setLicenseState('required');
       }
@@ -196,11 +258,22 @@ export default function App() {
     );
   }
 
-  if (licenseState === 'checking') {
+  if (!lockChecked || licenseState === 'checking') {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
         <Loader2 className="h-7 w-7 animate-spin text-emerald-600" />
       </div>
+    );
+  }
+
+  if (appLocked) {
+    return (
+      <AppLockScreen
+        lang={lang}
+        user={user}
+        onUnlocked={() => setAppLocked(false)}
+        onLogout={() => void handleLogout()}
+      />
     );
   }
 
@@ -229,9 +302,38 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       {offline && (
-        <div className="bg-amber-600 text-white text-xs font-medium px-4 py-1.5 flex items-center justify-center gap-2">
-          <WifiOff className="h-3.5 w-3.5" />
-          {t(lang, 'offlineBanner')}
+        <div className="bg-amber-600 text-white text-xs font-medium px-4 py-1.5 flex flex-wrap items-center justify-center gap-2">
+          <WifiOff className="h-3.5 w-3.5 shrink-0" />
+          <span>{t(lang, 'offlineBanner')}</span>
+          {offlineGrace && offlineGrace.remainingHours > 0 && (
+            <span className="rounded-full bg-amber-800/60 px-2 py-0.5 text-[10px] font-bold">
+              {offlineGrace.remainingHours}h
+            </span>
+          )}
+        </div>
+      )}
+      {!offline && pendingSyncCount > 0 && (
+        <div className="bg-emerald-700 text-white text-xs font-medium px-4 py-1.5 flex items-center justify-center gap-2.5">
+          <CloudOff className="h-3.5 w-3.5 shrink-0" />
+          <span>
+            {t(lang, 'pendingSyncCount')}: {pendingSyncCount}
+          </span>
+          <button
+            type="button"
+            disabled={syncingNow}
+            onClick={async () => {
+              setSyncingNow(true);
+              try {
+                await api.syncPendingOutbox();
+              } finally {
+                setSyncingNow(false);
+              }
+            }}
+            className="inline-flex items-center gap-1 rounded-lg bg-white/15 hover:bg-white/25 px-2.5 py-0.5 text-[11px] font-bold"
+          >
+            <RefreshCw className={`h-3 w-3 ${syncingNow ? 'animate-spin' : ''}`} />
+            {syncingNow ? t(lang, 'syncing') : t(lang, 'syncNow')}
+          </button>
         </div>
       )}
 

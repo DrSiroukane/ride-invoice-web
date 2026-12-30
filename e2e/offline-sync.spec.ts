@@ -1,0 +1,217 @@
+import { expect, test } from '@playwright/test';
+
+const DEMO_USER = {
+  id: 27,
+  application_id: 2,
+  name: 'Ali Laiche (VTC)',
+  email: 'multi@demo.test',
+};
+
+const DEMO_COMPANIES = [
+  {
+    id: 1,
+    is_default: true,
+    company_name: 'LAICHE SERVICES',
+    vat_exempt: false,
+    vehicle_cost_per_km: 0.4,
+    default_currency: 'EUR',
+    document_language: 'fr',
+    default_base_fare_ht: 10,
+    default_rate_per_km_ht: 2.0,
+    default_rate_per_minute_ht: 0.5,
+    default_hourly_rate_ht: 75,
+  },
+];
+
+test.describe('Offline-first mode: PIN lock, offline writes, backup export, and auto-sync', () => {
+  test('sets PIN, locks on reload, creates Client & Bon offline, calculates offline, exports backup, and auto-syncs online', async ({
+    page,
+    context,
+  }) => {
+    const syncedClients: Array<Record<string, any>> = [];
+    const syncedDocs: Array<Record<string, any>> = [];
+    let isOffline = false;
+
+    await page.route('**/api/**', async (route) => {
+      if (isOffline) {
+        return route.abort('internetdisconnected');
+      }
+      const req = route.request();
+      const url = new URL(req.url());
+      const path = url.pathname;
+      const method = req.method();
+
+      const ok = (data: unknown, message: string | null = null, status = 'success', code = 200) =>
+        route.fulfill({
+          status: code,
+          contentType: 'application/json',
+          body: JSON.stringify({ status, message, data }),
+        });
+
+      if (path === '/api/license/status') {
+        const now = new Date();
+        const graceUntil = new Date(now.getTime() + 72 * 3_600_000).toISOString();
+        return ok(
+          {
+            license_feature_enabled: true,
+            plan: 'plus',
+            is_trial: false,
+            expired_at: new Date(now.getTime() + 30 * 86_400_000).toISOString(),
+            offline_grace_period_hours: 72,
+            offline_warning_hours: 12,
+            offline_lease: {
+              payload: {
+                v: 1,
+                user_id: DEMO_USER.id,
+                application_id: 2,
+                device_id: 99,
+                device_extra_id: 'web-offline-test-device',
+                plan: 'plus',
+                issued_at: now.toISOString(),
+                grace_until: graceUntil,
+                license_expires_at: new Date(now.getTime() + 30 * 86_400_000).toISOString(),
+                offline_grace_hours: 72,
+                offline_warning_hours: 12,
+              },
+              signature: 'signed-hmac-demo-token',
+            },
+          },
+          'License is valid for this device.',
+          'ok',
+        );
+      }
+
+      if (path === '/api/license/devices') return ok({ devices: [] });
+      if (path === '/api/ride-invoice/companies') return ok({ companies: DEMO_COMPANIES });
+      if (path === '/api/ride-invoice/drivers') return ok({ drivers: [] });
+      if (path === '/api/ride-invoice/dashboard/summary') {
+        return ok({
+          onboarding: { has_company_profile: true, has_documents: true },
+          revenue: { total_ht: 200, total_vat: 20, total_ttc: 220, collected_ttc: 220, unpaid_ttc: 0 },
+          expenses: { total_ht: 50, total_vat: 10, total_ttc: 60 },
+          net_profit_ht: 150,
+          document_counts: { quotes: 0, order_forms: 1, invoices: 1, credit_notes: 0 },
+          upcoming_rides: [],
+        });
+      }
+
+      if (path === '/api/ride-invoice/clients' && method === 'GET') {
+        return ok({ clients: syncedClients, archived_count: 0 });
+      }
+      if (path === '/api/ride-invoice/clients' && method === 'POST') {
+        const body = req.postDataJSON();
+        const saved = { id: 700 + syncedClients.length, ...body };
+        syncedClients.push(saved);
+        return ok({ client: saved }, 'Client created.', 'success', 201);
+      }
+
+      if (path === '/api/ride-invoice/documents' && method === 'GET') {
+        return ok({ documents: syncedDocs });
+      }
+      if (path === '/api/ride-invoice/documents' && method === 'POST') {
+        const body = req.postDataJSON();
+        const saved = {
+          id: 800 + syncedDocs.length,
+          ...body,
+          status: body.auto_issue ? 'issued' : 'draft',
+          document_number: body.auto_issue ? 'BON-2026-0101' : null,
+          subtotal_ht: 0,
+          vat_amount: 0,
+          total_ttc: 0,
+          currency: 'EUR',
+          items: [],
+        };
+        syncedDocs.push(saved);
+        return ok({ document: saved }, 'Document created.', 'success', 201);
+      }
+
+      if (path === '/api/ride-invoice/expenses' && method === 'GET') {
+        return ok({ expenses: [] });
+      }
+
+      return ok({});
+    });
+
+    // Seed auth session before load
+    await page.addInitScript(() => {
+      localStorage.setItem('ri_access_token', 'mock-token-offline');
+      localStorage.setItem('ri_user', JSON.stringify({ id: 27, name: 'Ali Laiche (VTC)', email: 'multi@demo.test' }));
+      localStorage.setItem('ri_device_id', 'web-offline-test-device');
+      localStorage.setItem('ri_ui_lang', 'fr');
+    });
+
+    // 1. Load online so signed offline_lease + snapshots populate IndexedDB
+    await page.goto('/dashboard');
+    await expect(page.getByRole('heading', { name: 'Accueil' })).toBeVisible();
+    await page.goto('/profile');
+    await expect(page.getByText('LAICHE SERVICES')).toBeVisible();
+
+    // 2. Set a 4-digit PIN (1234) in Account
+    await page.goto('/account');
+    await page.getByPlaceholder('1234').fill('1234');
+    await page.getByRole('button', { name: 'Définir le PIN' }).click();
+    await expect(page.getByText('PIN actif')).toBeVisible();
+
+    // 3. Go OFFLINE & reload — verify PIN Lock Screen protects the app offline
+    isOffline = true;
+    await context.setOffline(true);
+    await page.goto('/dashboard');
+    await expect(page.getByRole('heading', { name: 'Déverrouiller Ride Invoice' })).toBeVisible();
+
+    // Wrong PIN (9999) is rejected
+    for (const d of ['9', '9', '9', '9']) {
+      await page.getByRole('button', { name: d, exact: true }).click();
+    }
+    await expect(page.getByText(/Code PIN incorrect/i)).toBeVisible();
+
+    // Correct PIN (1234) unlocks cleanly even while offline!
+    for (const d of ['1', '2', '3', '4']) {
+      await page.getByRole('button', { name: d, exact: true }).click();
+    }
+    await expect(page.getByRole('heading', { name: 'Accueil' })).toBeVisible();
+    await expect(page.getByText(/Mode hors ligne/i)).toBeVisible();
+
+    async function openTab(label: string) {
+      await page.locator('aside button, nav button').filter({ hasText: label }).locator('visible=true').first().click();
+    }
+
+    // 4. Create a Client completely OFFLINE (in-app navigation keeps the unlocked session)
+    await openTab('Clients');
+    await page.getByPlaceholder('Nom du client').fill('Client Tunnel Alpin');
+    await page.getByRole('button', { name: /Ajouter un client/i }).click();
+    await expect(page.getByText('Client Tunnel Alpin')).toBeVisible();
+    await expect(page.getByText('Hors ligne', { exact: true }).first()).toBeVisible();
+
+    // 5. Create a Bon de commande completely OFFLINE
+    await openTab('Documents');
+    await page.getByRole('button', { name: /Nouveau document/i }).click();
+    await page.getByPlaceholder('Nom du client').fill('Passager Courchevel');
+    await page.getByRole('button', { name: 'Générer le Bon' }).click();
+    await expect(page.getByText('Passager Courchevel')).toBeVisible();
+
+    // 6. Use Fare Calculator completely OFFLINE (uses cached company rates)
+    await openTab('Calculateur');
+    await page.getByRole('button', { name: /Calculer tarif/i }).click();
+    await expect(page.getByText('Bénéfice net')).toBeVisible();
+
+    // 7. Export Offline Backup JSON while still OFFLINE
+    await openTab('Compte');
+    await expect(page.getByText(/En attente de synchronisation:\s*2/i)).toBeVisible();
+    const downloadPromise = page.waitForEvent('download');
+    await page.getByRole('button', { name: /Exporter sauvegarde/i }).click();
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toMatch(/^ride-invoice-offline-backup-\d{4}-\d{2}-\d{2}\.json$/);
+
+    // 8. Go BACK ONLINE — verify automatic FIFO outbox sync pushes both records with client_uuid!
+    isOffline = false;
+    await context.setOffline(false);
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+
+    await expect.poll(() => syncedClients.length, { timeout: 8000 }).toBe(1);
+    await expect.poll(() => syncedDocs.length, { timeout: 8000 }).toBe(1);
+    expect(syncedClients[0].client_uuid).toBeTruthy();
+    expect(syncedDocs[0].client_uuid).toBeTruthy();
+    expect(syncedDocs[0].auto_issue).toBe(true);
+    await expect(page.getByText(/En attente de synchronisation:\s*0/i)).toBeVisible();
+  });
+});

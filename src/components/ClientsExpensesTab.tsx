@@ -283,6 +283,11 @@ export function ClientsExpensesTab({ lang }: Props) {
                             {docCount}
                           </span>
                         )}
+                        {(c._offline_pending || c.id < 0) && (
+                          <span className="whitespace-nowrap rounded-full bg-amber-100 dark:bg-amber-950 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                            {t(lang, 'offlinePendingBadge')}
+                          </span>
+                        )}
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
                         {[c.company_name ? c.name : null, c.phone, c.email].filter(Boolean).join(' · ') || '—'}
@@ -358,8 +363,14 @@ export function ClientsExpensesTab({ lang }: Props) {
             {expenses.map((ex) => (
               <div key={ex.id} className="ri-card p-3.5 flex items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="font-semibold text-sm text-slate-900 dark:text-white truncate">
-                    {ex.vendor || ex.category.toUpperCase()} <span className="text-xs font-normal text-slate-400">· {ex.expense_date}</span>
+                  <div className="font-semibold text-sm text-slate-900 dark:text-white truncate flex flex-wrap items-center gap-1.5">
+                    <span>{ex.vendor || ex.category.toUpperCase()}</span>
+                    <span className="text-xs font-normal text-slate-400">· {ex.expense_date}</span>
+                    {(ex._offline_pending || ex.id < 0) && (
+                      <span className="whitespace-nowrap rounded-full bg-amber-100 dark:bg-amber-950 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                        {t(lang, 'offlinePendingBadge')}
+                      </span>
+                    )}
                   </div>
                   <div className="text-xs text-rose-600 dark:text-rose-400 font-semibold">{ex.amount_ttc.toFixed(2)} {ex.currency} TTC</div>
                 </div>

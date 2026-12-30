@@ -8,6 +8,23 @@ export interface User {
   email: string;
 }
 
+export interface OfflineLease {
+  payload: {
+    v: number;
+    user_id: number;
+    application_id: number;
+    device_id: number;
+    device_extra_id: string;
+    plan: string;
+    issued_at: string;
+    grace_until: string;
+    license_expires_at?: string | null;
+    offline_grace_hours: number;
+    offline_warning_hours: number;
+  };
+  signature: string;
+}
+
 export interface LicenseStatusData {
   license_feature_enabled: boolean;
   plan?: string | null;
@@ -15,6 +32,7 @@ export interface LicenseStatusData {
   expired_at?: string | null;
   offline_grace_period_hours?: number;
   offline_warning_hours?: number;
+  offline_lease?: OfflineLease;
   availableLicenses?: Array<{
     id: number;
     license_key?: string;
@@ -73,6 +91,8 @@ export interface RideDriver {
 
 export interface InvoiceClient {
   id: number;
+  client_uuid?: string | null;
+  _offline_pending?: boolean;
   type: 'individual' | 'company';
   name: string;
   company_name?: string | null;
@@ -100,6 +120,8 @@ export interface RideDocumentItem {
 
 export interface RideDocument {
   id: number;
+  client_uuid?: string | null;
+  _offline_pending?: boolean;
   company_profile_id?: number | null;
   driver_id?: number | null;
   type: 'quote' | 'order_form' | 'invoice' | 'credit_note';
@@ -145,6 +167,8 @@ export interface RideDocument {
 
 export interface RideExpense {
   id: number;
+  client_uuid?: string | null;
+  _offline_pending?: boolean;
   category: string;
   expense_date: string;
   vendor?: string | null;

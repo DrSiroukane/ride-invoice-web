@@ -10,6 +10,15 @@ import type {
   RideExpense,
   User,
 } from '../types';
+import { offlineDb } from './offlineDb';
+import { clearOfflineLease, evaluateOfflineLease, storeOfflineLease } from './offlineSecurity';
+import {
+  enqueueOfflineItem,
+  estimateFareOffline,
+  generateClientUuid,
+  mergePendingIntoList,
+  runOutboxSync,
+} from './offlineSync';
 
 export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
 export const PACKAGE_ID = import.meta.env.VITE_PACKAGE_ID || 'com.siroukane.rideinvoice';
@@ -110,6 +119,27 @@ export function clearAuth(): void {
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(USER_KEY);
   clearLicenseVerification();
+  void clearOfflineLease();
+}
+
+function isNetworkFailure(err: unknown): boolean {
+  if (!navigator.onLine) return true;
+  return err instanceof TypeError || (err instanceof Error && /network|fetch|offline/i.test(err.message));
+}
+
+async function assertOfflineWriteAllowed(): Promise<void> {
+  const user = getStoredUser();
+  if (!user) {
+    throw new ApiError('Please sign in online first.', 401, 'unauthenticated');
+  }
+  const evalResult = await evaluateOfflineLease(user.id, getDeviceId());
+  if (!evalResult.canWriteOffline) {
+    const msg =
+      evalResult.status === 'clock_tampered'
+        ? 'Device clock rollback detected. Reconnect online to verify your license.'
+        : 'Offline grace period expired. Reconnect online to continue creating records.';
+    throw new ApiError(msg, 403, evalResult.status);
+  }
 }
 
 export class ApiError extends Error {
@@ -387,7 +417,11 @@ export const api = {
   },
 
   async checkLicenseStatus(): Promise<{ status: string; message?: string; data: LicenseStatusData }> {
-    return requestJson('/api/license/status');
+    const res = await requestJson<{ status: string; message?: string; data: LicenseStatusData }>('/api/license/status');
+    if (res.status === 'ok' && res.data?.offline_lease) {
+      await storeOfflineLease(res.data.offline_lease);
+    }
+    return res;
   },
 
   async activateLicense(licenseKey: string): Promise<{ status: string; message?: string }> {
@@ -426,8 +460,17 @@ export const api = {
     if (dateFrom) params.set('date_from', dateFrom);
     if (dateTo) params.set('date_to', dateTo);
     const qs = params.toString() ? `?${params.toString()}` : '';
-    const res = await requestJson<{ data: DashboardSummary }>(`/api/ride-invoice/dashboard/summary${qs}`);
-    return res.data;
+    try {
+      const res = await requestJson<{ data: DashboardSummary }>(`/api/ride-invoice/dashboard/summary${qs}`);
+      await offlineDb.setSnapshot('dashboard', res.data);
+      return res.data;
+    } catch (err) {
+      if (isNetworkFailure(err)) {
+        const cached = await offlineDb.getSnapshot<DashboardSummary>('dashboard');
+        if (cached) return cached;
+      }
+      throw err;
+    }
   },
 
   async getCompanyProfile(): Promise<CompanyProfile | null> {
@@ -446,8 +489,17 @@ export const api = {
   },
 
   async getCompanies(): Promise<CompanyProfile[]> {
-    const res = await requestJson<{ data: { companies: CompanyProfile[] } }>('/api/ride-invoice/companies');
-    return res.data.companies;
+    try {
+      const res = await requestJson<{ data: { companies: CompanyProfile[] } }>('/api/ride-invoice/companies');
+      await offlineDb.setSnapshot('companies', res.data.companies);
+      return res.data.companies;
+    } catch (err) {
+      if (isNetworkFailure(err)) {
+        const cached = await offlineDb.getSnapshot<CompanyProfile[]>('companies');
+        if (cached) return cached;
+      }
+      throw err;
+    }
   },
 
   async createCompany(payload: Partial<CompanyProfile>): Promise<CompanyProfile> {
@@ -487,8 +539,17 @@ export const api = {
   },
 
   async getDrivers(): Promise<RideDriver[]> {
-    const res = await requestJson<{ data: { drivers: RideDriver[] } }>('/api/ride-invoice/drivers');
-    return res.data.drivers;
+    try {
+      const res = await requestJson<{ data: { drivers: RideDriver[] } }>('/api/ride-invoice/drivers');
+      await offlineDb.setSnapshot('drivers', res.data.drivers);
+      return res.data.drivers;
+    } catch (err) {
+      if (isNetworkFailure(err)) {
+        const cached = await offlineDb.getSnapshot<RideDriver[]>('drivers');
+        if (cached) return cached;
+      }
+      throw err;
+    }
   },
 
   async createDriver(payload: Partial<RideDriver>): Promise<RideDriver> {
@@ -512,12 +573,8 @@ export const api = {
   },
 
   async getClients(search = '', archived: '0' | '1' | 'all' = '0'): Promise<InvoiceClient[]> {
-    const params = new URLSearchParams();
-    if (search) params.set('search', search);
-    if (archived !== '0') params.set('archived', archived);
-    const qs = params.toString() ? `?${params.toString()}` : '';
-    const res = await requestJson<{ data: { clients: InvoiceClient[] } }>(`/api/ride-invoice/clients${qs}`);
-    return res.data.clients;
+    const { clients } = await this.getClientsWithMeta(search, archived);
+    return clients;
   },
 
   async getClientsWithMeta(
@@ -528,21 +585,56 @@ export const api = {
     if (search) params.set('search', search);
     if (archived !== '0') params.set('archived', archived);
     const qs = params.toString() ? `?${params.toString()}` : '';
-    const res = await requestJson<{ data: { clients: InvoiceClient[]; archived_count?: number } }>(
-      `/api/ride-invoice/clients${qs}`,
-    );
-    return {
-      clients: res.data.clients,
-      archivedCount: res.data.archived_count ?? 0,
-    };
+    try {
+      const res = await requestJson<{ data: { clients: InvoiceClient[]; archived_count?: number } }>(
+        `/api/ride-invoice/clients${qs}`,
+      );
+      if (!search && archived === '0') {
+        await offlineDb.setSnapshot('clients', res.data.clients);
+      }
+      const merged = archived === '0' ? await mergePendingIntoList('client', res.data.clients) : res.data.clients;
+      return {
+        clients: merged,
+        archivedCount: res.data.archived_count ?? 0,
+      };
+    } catch (err) {
+      if (isNetworkFailure(err)) {
+        const cached = (await offlineDb.getSnapshot<InvoiceClient[]>('clients')) ?? [];
+        const merged = archived === '0' ? await mergePendingIntoList('client', cached) : [];
+        return { clients: merged, archivedCount: 0 };
+      }
+      throw err;
+    }
   },
 
   async createClient(payload: Partial<InvoiceClient>): Promise<InvoiceClient> {
-    const res = await requestJson<{ data: { client: InvoiceClient } }>('/api/ride-invoice/clients', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-    return res.data.client;
+    const client_uuid = payload.client_uuid || generateClientUuid();
+    const body = { ...payload, client_uuid };
+    try {
+      const res = await requestJson<{ data: { client: InvoiceClient } }>('/api/ride-invoice/clients', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+      return res.data.client;
+    } catch (err) {
+      if (isNetworkFailure(err)) {
+        await assertOfflineWriteAllowed();
+        const localClient: InvoiceClient = {
+          id: -Date.now(),
+          client_uuid,
+          _offline_pending: true,
+          type: (payload.type as 'individual' | 'company') || 'individual',
+          name: payload.name || 'Client',
+          company_name: payload.company_name ?? null,
+          email: payload.email ?? null,
+          phone: payload.phone ?? null,
+          documents_count: 0,
+        };
+        await enqueueOfflineItem('client', body, localClient);
+        return localClient;
+      }
+      throw err;
+    }
   },
 
   async deleteClient(id: number): Promise<{ action?: 'archived' | 'deleted'; message?: string }> {
@@ -562,11 +654,26 @@ export const api = {
 
   async getDocuments(type?: string): Promise<RideDocument[]> {
     const qs = type ? `?type=${encodeURIComponent(type)}` : '';
-    const res = await requestJson<{ data: { documents: RideDocument[] } }>(`/api/ride-invoice/documents${qs}`);
-    return res.data.documents;
+    try {
+      const res = await requestJson<{ data: { documents: RideDocument[] } }>(`/api/ride-invoice/documents${qs}`);
+      if (!type) {
+        await offlineDb.setSnapshot('documents', res.data.documents);
+      }
+      const merged = await mergePendingIntoList('document', res.data.documents);
+      return type ? merged.filter((d) => d.type === type) : merged;
+    } catch (err) {
+      if (isNetworkFailure(err)) {
+        const cached = (await offlineDb.getSnapshot<RideDocument[]>('documents')) ?? [];
+        const merged = await mergePendingIntoList('document', cached);
+        return type ? merged.filter((d) => d.type === type) : merged;
+      }
+      throw err;
+    }
   },
 
   async createDocument(payload: {
+    client_uuid?: string;
+    auto_issue?: boolean;
     type: RideDocument['type'];
     company_profile_id?: number | null;
     client_id?: number | null;
@@ -589,14 +696,71 @@ export const api = {
     notes?: string | null;
     items?: RideDocumentItem[];
   }): Promise<RideDocument> {
-    const res = await requestJson<{ data: { document: RideDocument } }>('/api/ride-invoice/documents', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-    return res.data.document;
+    const client_uuid = payload.client_uuid || generateClientUuid();
+    const body = { ...payload, client_uuid };
+    try {
+      const res = await requestJson<{ data: { document: RideDocument } }>('/api/ride-invoice/documents', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+      return res.data.document;
+    } catch (err) {
+      if (isNetworkFailure(err)) {
+        await assertOfflineWriteAllowed();
+        const items = payload.items ?? [];
+        const subtotalHt = items.reduce((s, it) => s + (Number(it.quantity) || 1) * (Number(it.unit_price_ht) || 0), 0);
+        const vatAmount = items.reduce(
+          (s, it) => s + (Number(it.quantity) || 1) * (Number(it.unit_price_ht) || 0) * ((Number(it.vat_rate) || 0) / 100),
+          0,
+        );
+        const localDoc: RideDocument = {
+          id: -Date.now(),
+          client_uuid,
+          _offline_pending: true,
+          company_profile_id: payload.company_profile_id ?? null,
+          driver_id: payload.driver_id ?? null,
+          type: payload.type,
+          status: 'draft',
+          document_number: `HORS-LIGNE-${String(Date.now()).slice(-4)}`,
+          pricing_mode: payload.pricing_mode ?? 'transfer',
+          ride_date: payload.ride_date ?? null,
+          pickup_address: payload.pickup_address ?? null,
+          dropoff_address: payload.dropoff_address ?? null,
+          distance_km: payload.distance_km ?? null,
+          duration_minutes: payload.duration_minutes ?? null,
+          passengers: payload.passengers ?? 1,
+          flight_number: payload.flight_number ?? null,
+          driver_name: payload.driver_name ?? null,
+          driver_phone: payload.driver_phone ?? null,
+          vehicle_label: payload.vehicle_label ?? null,
+          vehicle_plate: payload.vehicle_plate ?? null,
+          revenue_channel: 'private',
+          subtotal_ht: Math.round(subtotalHt * 100) / 100,
+          vat_amount: Math.round(vatAmount * 100) / 100,
+          total_ttc: Math.round((subtotalHt + vatAmount) * 100) / 100,
+          currency: 'EUR',
+          document_language: payload.document_language ?? 'fr',
+          notes: payload.notes ?? null,
+          client_snapshot: payload.client_name
+            ? { name: payload.client_name, phone: payload.client_phone ?? null }
+            : null,
+          items,
+        };
+        await enqueueOfflineItem('document', body, localDoc, payload.type === 'order_form' || Boolean(payload.auto_issue));
+        return localDoc;
+      }
+      throw err;
+    }
   },
 
   async issueDocument(id: number): Promise<RideDocument> {
+    if (id < 0) {
+      // Offline provisional Bon de commande — will auto-issue when synced online
+      const cached = (await offlineDb.getSnapshot<RideDocument[]>('documents')) ?? [];
+      const merged = await mergePendingIntoList('document', cached);
+      const found = merged.find((d) => d.id === id);
+      if (found) return found;
+    }
     const res = await requestJson<{ data: { document: RideDocument } }>(`/api/ride-invoice/documents/${id}/issue`, {
       method: 'POST',
     });
@@ -672,11 +836,21 @@ export const api = {
   },
 
   async getExpenses(): Promise<RideExpense[]> {
-    const res = await requestJson<{ data: { expenses: RideExpense[] } }>('/api/ride-invoice/expenses');
-    return res.data.expenses;
+    try {
+      const res = await requestJson<{ data: { expenses: RideExpense[] } }>('/api/ride-invoice/expenses');
+      await offlineDb.setSnapshot('expenses', res.data.expenses);
+      return await mergePendingIntoList('expense', res.data.expenses);
+    } catch (err) {
+      if (isNetworkFailure(err)) {
+        const cached = (await offlineDb.getSnapshot<RideExpense[]>('expenses')) ?? [];
+        return await mergePendingIntoList('expense', cached);
+      }
+      throw err;
+    }
   },
 
   async createExpense(payload: {
+    client_uuid?: string;
     category: string;
     expense_date: string;
     vendor?: string;
@@ -684,11 +858,37 @@ export const api = {
     amount_ht: number;
     vat_amount?: number;
   }): Promise<RideExpense> {
-    const res = await requestJson<{ data: { expense: RideExpense } }>('/api/ride-invoice/expenses', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-    return res.data.expense;
+    const client_uuid = payload.client_uuid || generateClientUuid();
+    const body = { ...payload, client_uuid };
+    try {
+      const res = await requestJson<{ data: { expense: RideExpense } }>('/api/ride-invoice/expenses', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+      return res.data.expense;
+    } catch (err) {
+      if (isNetworkFailure(err)) {
+        await assertOfflineWriteAllowed();
+        const ht = Number(payload.amount_ht) || 0;
+        const vat = Number(payload.vat_amount) || 0;
+        const localExp: RideExpense = {
+          id: -Date.now(),
+          client_uuid,
+          _offline_pending: true,
+          category: payload.category,
+          expense_date: payload.expense_date,
+          vendor: payload.vendor ?? null,
+          description: payload.description ?? null,
+          amount_ht: ht,
+          vat_amount: vat,
+          amount_ttc: Math.round((ht + vat) * 100) / 100,
+          currency: 'EUR',
+        };
+        await enqueueOfflineItem('expense', body, localExp);
+        return localExp;
+      }
+      throw err;
+    }
   },
 
   async deleteExpense(id: number): Promise<void> {
@@ -710,10 +910,44 @@ export const api = {
     extras_ht?: number;
     platform_commission_percent: number;
   }): Promise<FareEstimate> {
-    const res = await requestJson<{ data: FareEstimate }>('/api/ride-invoice/calculator/estimate', {
-      method: 'POST',
-      body: JSON.stringify(payload),
+    try {
+      const res = await requestJson<{ data: FareEstimate }>('/api/ride-invoice/calculator/estimate', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      return res.data;
+    } catch (err) {
+      if (isNetworkFailure(err)) {
+        const cachedCompanies = (await offlineDb.getSnapshot<CompanyProfile[]>('companies')) ?? [];
+        return estimateFareOffline(payload, cachedCompanies);
+      }
+      throw err;
+    }
+  },
+
+  async syncPendingOutbox(): Promise<{ synced: number; failed: number; remaining: number }> {
+    return runOutboxSync({
+      createClient: async (p) => {
+        const res = await requestJson<{ data: { client: InvoiceClient } }>('/api/ride-invoice/clients', {
+          method: 'POST',
+          body: JSON.stringify(p),
+        });
+        return res.data.client;
+      },
+      createDocument: async (p) => {
+        const res = await requestJson<{ data: { document: RideDocument } }>('/api/ride-invoice/documents', {
+          method: 'POST',
+          body: JSON.stringify(p),
+        });
+        return res.data.document;
+      },
+      createExpense: async (p) => {
+        const res = await requestJson<{ data: { expense: RideExpense } }>('/api/ride-invoice/expenses', {
+          method: 'POST',
+          body: JSON.stringify(p),
+        });
+        return res.data.expense;
+      },
     });
-    return res.data;
   },
 };

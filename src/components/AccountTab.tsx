@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Download,
+  Fingerprint,
   HelpCircle,
   Info,
   KeyRound,
@@ -10,15 +11,28 @@ import {
   LogOut,
   Monitor,
   Moon,
+  RefreshCw,
   ShieldAlert,
+  ShieldCheck,
   Smartphone,
   Sun,
   Trash2,
+  Upload,
   User as UserIcon,
   X,
 } from 'lucide-react';
 import { api, formatDeviceLabel } from '../lib/api';
 import { t } from '../lib/i18n';
+import {
+  getPinStatus,
+  hasBiometricEnabled,
+  isBiometricSupported,
+  registerBiometric,
+  removeAppPin,
+  removeBiometric,
+  setAppPin,
+} from '../lib/offlineSecurity';
+import { exportOfflineBackup, importOfflineBackup, subscribeOutbox } from '../lib/offlineSync';
 import type { UiLang, User } from '../types';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
@@ -74,6 +88,14 @@ export function AccountTab({
   >([]);
   const [loadingDevices, setLoadingDevices] = useState(true);
 
+  // Offline PIN, Biometrics & Backup
+  const [pinEnabled, setPinEnabled] = useState(false);
+  const [newPin, setNewPin] = useState('');
+  const [bioSupported, setBioSupported] = useState(false);
+  const [bioEnabled, setBioEnabled] = useState(false);
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [syncingOutbox, setSyncingOutbox] = useState(false);
+
   // Support ticket
   const [issueType, setIssueType] = useState<'general' | 'bug' | 'billing' | 'account' | 'other'>('general');
   const [subject, setSubject] = useState('');
@@ -98,6 +120,99 @@ export function AccountTab({
     setName(user.name);
     setEmail(user.email);
   }, [user]);
+
+  useEffect(() => {
+    (async () => {
+      const [pinInfo, bioSup, bioEn] = await Promise.all([
+        getPinStatus(),
+        isBiometricSupported(),
+        hasBiometricEnabled(),
+      ]);
+      setPinEnabled(pinInfo.enabled);
+      setBioSupported(bioSup);
+      setBioEnabled(bioEn);
+    })();
+    return subscribeOutbox((items) => setPendingSyncCount(items.length));
+  }, []);
+
+  async function savePin(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    try {
+      await setAppPin(newPin.trim());
+      setNewPin('');
+      setPinEnabled(true);
+      showToast(t(lang, 'saved'));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Invalid PIN');
+    }
+  }
+
+  async function disablePin() {
+    await removeAppPin();
+    setPinEnabled(false);
+    showToast(t(lang, 'saved'));
+  }
+
+  async function toggleBiometric() {
+    setError(null);
+    try {
+      if (bioEnabled) {
+        await removeBiometric();
+        setBioEnabled(false);
+      } else {
+        await registerBiometric(user);
+        setBioEnabled(true);
+      }
+      showToast(t(lang, 'saved'));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Biometric setup failed');
+    }
+  }
+
+  async function handleExportBackup() {
+    setError(null);
+    try {
+      const { filename, json } = await exportOfflineBackup(user);
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast(t(lang, 'saved'));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Backup export failed');
+    }
+  }
+
+  async function handleImportBackup(file: File) {
+    setError(null);
+    try {
+      const text = await file.text();
+      const res = await importOfflineBackup(text, user);
+      showToast(`${t(lang, 'saved')} (+${res.importedOutbox} queued)`);
+      if (navigator.onLine && res.importedOutbox > 0) {
+        await api.syncPendingOutbox();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Backup import failed');
+    }
+  }
+
+  async function handleSyncNow() {
+    setSyncingOutbox(true);
+    setError(null);
+    try {
+      const res = await api.syncPendingOutbox();
+      showToast(`${t(lang, 'syncedToast')} (${res.synced})`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Sync failed');
+    } finally {
+      setSyncingOutbox(false);
+    }
+  }
 
   useEffect(() => {
     (async () => {
@@ -465,6 +580,119 @@ export function AccountTab({
                 {label}
               </button>
             ))}
+          </div>
+        </div>
+      </section>
+
+      {/* 4b. Offline Security (PIN / Biometrics) & Local Backup */}
+      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+            <ShieldCheck className="h-4 w-4" />
+            {t(lang, 'offlineSecurityTitle')}
+          </div>
+          {pinEnabled && (
+            <span className="shrink-0 whitespace-nowrap rounded-full bg-emerald-100 dark:bg-emerald-950 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800 dark:text-emerald-300">
+              {t(lang, 'pinEnabledBadge')}
+            </span>
+          )}
+        </div>
+
+        {/* PIN setup */}
+        <form onSubmit={savePin} className="space-y-2">
+          <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">{t(lang, 'pinCodeLabel')}</label>
+          <div className="flex flex-wrap gap-2">
+            <input
+              type="password"
+              inputMode="numeric"
+              pattern="\d{4,6}"
+              maxLength={6}
+              placeholder="1234"
+              value={newPin}
+              onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              className="min-w-0 flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-mono tracking-widest dark:text-white"
+            />
+            <button
+              type="submit"
+              disabled={newPin.length < 4}
+              className="shrink-0 whitespace-nowrap rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-3.5 py-2 text-xs font-semibold"
+            >
+              {t(lang, 'pinSet')}
+            </button>
+            {pinEnabled && (
+              <button
+                type="button"
+                onClick={() => void disablePin()}
+                className="shrink-0 whitespace-nowrap rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                {t(lang, 'pinRemove')}
+              </button>
+            )}
+          </div>
+        </form>
+
+        {/* Biometric / Fingerprint / FaceID */}
+        {bioSupported && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200">
+              <Fingerprint className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+              {t(lang, 'biometricLabel')}
+            </div>
+            <button
+              type="button"
+              onClick={() => void toggleBiometric()}
+              className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                bioEnabled
+                  ? 'border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                  : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+              }`}
+            >
+              {bioEnabled ? t(lang, 'biometricDisable') : t(lang, 'biometricEnable')}
+            </button>
+          </div>
+        )}
+
+        {/* Offline Sync & JSON Backup Export/Import */}
+        <div className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
+              {t(lang, 'backupTitle')} · {t(lang, 'pendingSyncCount')}: <strong>{pendingSyncCount}</strong>
+            </span>
+            {pendingSyncCount > 0 && navigator.onLine && (
+              <button
+                type="button"
+                disabled={syncingOutbox}
+                onClick={() => void handleSyncNow()}
+                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 text-xs font-semibold"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${syncingOutbox ? 'animate-spin' : ''}`} />
+                {t(lang, 'syncNow')}
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => void handleExportBackup()}
+              className="inline-flex items-center gap-1.5 ri-btn-outline px-3 py-2 text-xs font-semibold"
+            >
+              <Download className="h-3.5 w-3.5" />
+              {t(lang, 'exportBackup')}
+            </button>
+            <label className="inline-flex items-center gap-1.5 ri-btn-outline px-3 py-2 text-xs font-semibold cursor-pointer">
+              <Upload className="h-3.5 w-3.5" />
+              {t(lang, 'importBackup')}
+              <input
+                type="file"
+                accept="application/json,.json"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void handleImportBackup(file);
+                  e.target.value = '';
+                }}
+              />
+            </label>
           </div>
         </div>
       </section>
