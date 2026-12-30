@@ -3,6 +3,7 @@ export type DocLang = 'fr' | 'en';
 
 export interface User {
   id: number;
+  application_id?: number | null;
   name: string;
   email: string;
 }

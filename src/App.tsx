@@ -10,8 +10,9 @@ import {
   Users,
   WifiOff,
 } from 'lucide-react';
-import { API_BASE_URL, PACKAGE_ID, api, clearAuth, getStoredToken, getStoredUser } from './lib/api';
+import { api, clearAuth, getStoredToken, getStoredUser } from './lib/api';
 import { t } from './lib/i18n';
+import { useLocationSync, type AppTab, type AuthMode } from './lib/router';
 import type { UiLang, User } from './types';
 import { AuthView } from './components/AuthView';
 import { LicenseGateView } from './components/LicenseGateView';
@@ -23,7 +24,7 @@ import { CompanyProfileTab } from './components/CompanyProfileTab';
 import { AccountTab, type ThemeMode } from './components/AccountTab';
 import { ThemeSwitcher } from './components/ThemeSwitcher';
 
-type Tab = 'dashboard' | 'documents' | 'calculator' | 'clients' | 'profile' | 'account';
+type Tab = AppTab;
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -31,6 +32,7 @@ interface BeforeInstallPromptEvent extends Event {
 }
 
 export default function App() {
+  const { pathname, tab, auth, navigate } = useLocationSync();
   const [lang, setLang] = useState<UiLang>(() => (localStorage.getItem('ri_ui_lang') as UiLang) || 'fr');
   const [theme, setTheme] = useState<ThemeMode>(() => (localStorage.getItem('ri_theme') as ThemeMode) || 'system');
   const [user, setUser] = useState<User | null>(() => (getStoredToken() ? getStoredUser() : null));
@@ -38,9 +40,10 @@ export default function App() {
   const [licenseReason, setLicenseReason] = useState<{ status: string; message?: string | null }>({ status: 'no_license' });
   const [planBadge, setPlanBadge] = useState<string | null>(null);
   const [licenseExpiresAt, setLicenseExpiresAt] = useState<string | null>(null);
-  const [tab, setTab] = useState<Tab>('documents');
   const [offline, setOffline] = useState(!navigator.onLine);
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+
+  const setTab = (next: Tab) => navigate(`/${next}`);
 
   useEffect(() => {
     localStorage.setItem('ri_ui_lang', lang);
@@ -94,9 +97,10 @@ export default function App() {
         setLicenseState('required');
       }
     } catch (err: any) {
-      if (err?.status === 401) {
+      if (err?.status === 401 || err?.code === 'wrong_application_account') {
         clearAuth();
         setUser(null);
+        navigate('/login', true);
       } else if (!navigator.onLine) {
         // Offline tolerance: let driver open cached PDFs
         setLicenseState('ok');
@@ -108,6 +112,9 @@ export default function App() {
 
   useEffect(() => {
     if (user) {
+      if (pathname === '/' || pathname === '/login' || pathname === '/register') {
+        navigate('/documents', true);
+      }
       void verifyLicense();
     }
   }, [user]);
@@ -116,6 +123,12 @@ export default function App() {
     await api.logout();
     setUser(null);
     setPlanBadge(null);
+    navigate('/login', true);
+  }
+
+  function handleAuthModeNavigate(next: AuthMode) {
+    const target = next === 'reset' ? '/reset-password' : next === 'register' ? '/register' : '/login';
+    navigate(target);
   }
 
   async function triggerInstall() {
@@ -125,18 +138,26 @@ export default function App() {
     setInstallPrompt(null);
   }
 
-  if (!user) {
+  // Always honor explicit /reset-password?token=... links from email even if a
+  // previous session was cached in localStorage.
+  const isResetDeepLink = pathname === '/reset-password' && Boolean(auth.token);
+
+  if (!user || isResetDeepLink) {
     return (
-      <>
-        {import.meta.env.DEV && <DevBanner />}
-        <AuthView
-          lang={lang}
-          onChangeLang={setLang}
-          theme={theme}
-          onChangeTheme={setTheme}
-          onAuthenticated={(u) => setUser(u)}
-        />
-      </>
+      <AuthView
+        lang={lang}
+        onChangeLang={setLang}
+        theme={theme}
+        onChangeTheme={setTheme}
+        initialMode={auth.mode}
+        initialEmail={auth.email}
+        initialToken={auth.token}
+        onModeNavigate={handleAuthModeNavigate}
+        onAuthenticated={(u) => {
+          setUser(u);
+          navigate('/documents', true);
+        }}
+      />
     );
   }
 
@@ -150,16 +171,13 @@ export default function App() {
 
   if (licenseState === 'required') {
     return (
-      <>
-        {import.meta.env.DEV && <DevBanner />}
-        <LicenseGateView
-          lang={lang}
-          reasonStatus={licenseReason.status}
-          reasonMessage={licenseReason.message}
-          onActivated={() => void verifyLicense()}
-          onLogout={handleLogout}
-        />
-      </>
+      <LicenseGateView
+        lang={lang}
+        reasonStatus={licenseReason.status}
+        reasonMessage={licenseReason.message}
+        onActivated={() => void verifyLicense()}
+        onLogout={handleLogout}
+      />
     );
   }
 
@@ -174,7 +192,6 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
-      {import.meta.env.DEV && <DevBanner />}
       {offline && (
         <div className="bg-amber-600 text-white text-xs font-medium px-4 py-1.5 flex items-center justify-center gap-2">
           <WifiOff className="h-3.5 w-3.5" />
@@ -298,15 +315,6 @@ export default function App() {
           </button>
         ))}
       </nav>
-    </div>
-  );
-}
-
-function DevBanner() {
-  return (
-    <div className="bg-amber-600 text-white text-[11px] font-mono px-3 py-1 flex items-center justify-between gap-2">
-      <span>DEV · {API_BASE_URL}</span>
-      <span className="opacity-85 truncate">{PACKAGE_ID}</span>
     </div>
   );
 }

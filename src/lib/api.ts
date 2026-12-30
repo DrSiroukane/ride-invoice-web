@@ -80,10 +80,37 @@ function baseHeaders(includeAuth = true, isJson = true): HeadersInit {
   return headers;
 }
 
+let inFlightDeviceRegister: Promise<void> | null = null;
+
+async function ensureDeviceRegistered(): Promise<void> {
+  if (!inFlightDeviceRegister) {
+    inFlightDeviceRegister = requestJson(
+      '/api/device/register',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          extra_id: getDeviceId(),
+          brand: 'Web',
+          device_name: navigator.userAgent.slice(0, 80),
+          os: 'web',
+        }),
+      },
+      false,
+      true,
+    )
+      .then(() => undefined)
+      .finally(() => {
+        inFlightDeviceRegister = null;
+      });
+  }
+  return inFlightDeviceRegister;
+}
+
 async function requestJson<T>(
   path: string,
   options: RequestInit = {},
   includeAuth = true,
+  retriedDeviceRecovery = false,
 ): Promise<T> {
   const resp = await fetch(`${API_BASE_URL}${path}`, {
     ...options,
@@ -101,6 +128,19 @@ async function requestJson<T>(
     json = null;
   }
 
+  // Mirror Android's DeviceRecoveryInterceptor: if the server pruned or lost
+  // this browser's device row, re-register idempotently and retry once.
+  if (
+    !resp.ok &&
+    resp.status === 400 &&
+    json?.code === 'device_not_found' &&
+    !retriedDeviceRecovery &&
+    path !== '/api/device/register'
+  ) {
+    await ensureDeviceRegistered();
+    return requestJson<T>(path, options, includeAuth, true);
+  }
+
   if (!resp.ok) {
     const firstFieldError = json?.errors
       ? Object.values(json.errors).flat().find((v): v is string => typeof v === 'string')
@@ -112,21 +152,28 @@ async function requestJson<T>(
   return json as T;
 }
 
+async function fetchBinaryWithRecovery(
+  url: string,
+  retriedDeviceRecovery = false,
+): Promise<Response> {
+  const resp = await fetch(url, { headers: baseHeaders(true, false) });
+  if (resp.status === 400 && !retriedDeviceRecovery) {
+    try {
+      const cloned = await resp.clone().json();
+      if (cloned?.code === 'device_not_found') {
+        await ensureDeviceRegistered();
+        return fetchBinaryWithRecovery(url, true);
+      }
+    } catch {
+      // Not JSON — fall through and let caller handle error status
+    }
+  }
+  return resp;
+}
+
 export const api = {
   async registerDevice(): Promise<void> {
-    await requestJson(
-      '/api/device/register',
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          extra_id: getDeviceId(),
-          brand: 'Web',
-          device_name: navigator.userAgent.slice(0, 80),
-          os: 'web',
-        }),
-      },
-      false,
-    );
+    await ensureDeviceRegistered();
   },
 
   async login(email: string, password: string): Promise<{ token: string; user: User }> {
@@ -149,7 +196,7 @@ export const api = {
     passwordConfirmation: string,
   ): Promise<{ token: string; user: User }> {
     await this.registerDevice();
-    await requestJson<any>(
+    const res = await requestJson<any>(
       '/api/register',
       {
         method: 'POST',
@@ -162,6 +209,12 @@ export const api = {
       },
       false,
     );
+    const token = res?.data?.access_token || res?.data?.token;
+    const user = res?.data?.user as User | undefined;
+    if (token && user) {
+      saveAuth(token, user);
+      return { token, user };
+    }
     return this.login(email, password);
   },
 
@@ -459,7 +512,7 @@ export const api = {
     const cacheKey = new Request(`${API_BASE_URL}/api/ride-invoice/documents/${id}/pdf`);
 
     try {
-      const resp = await fetch(cacheKey.url, { headers: baseHeaders(true, false) });
+      const resp = await fetchBinaryWithRecovery(cacheKey.url);
       if (!resp.ok) throw new ApiError(`PDF error (${resp.status})`, resp.status);
 
       const blob = await resp.blob();
@@ -481,9 +534,7 @@ export const api = {
   },
 
   async downloadAccountingCsv(): Promise<Blob> {
-    const resp = await fetch(`${API_BASE_URL}/api/ride-invoice/exports/accounting`, {
-      headers: baseHeaders(true, false),
-    });
+    const resp = await fetchBinaryWithRecovery(`${API_BASE_URL}/api/ride-invoice/exports/accounting`);
     if (!resp.ok) throw new ApiError(`CSV export failed (${resp.status})`, resp.status);
     return resp.blob();
   },

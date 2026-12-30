@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { FileText, Loader2 } from 'lucide-react';
 import { api } from '../lib/api';
 import { t } from '../lib/i18n';
+import type { AuthMode } from '../lib/router';
 import type { UiLang, User } from '../types';
 import type { ThemeMode } from './AccountTab';
 import { ThemeSwitcher } from './ThemeSwitcher';
@@ -11,20 +12,53 @@ interface Props {
   onChangeLang: (lang: UiLang) => void;
   theme: ThemeMode;
   onChangeTheme: (theme: ThemeMode) => void;
+  initialMode?: AuthMode;
+  initialEmail?: string;
+  initialToken?: string;
+  onModeNavigate?: (mode: AuthMode) => void;
   onAuthenticated: (user: User) => void;
 }
 
-export function AuthView({ lang, onChangeLang, theme, onChangeTheme, onAuthenticated }: Props) {
-  const [mode, setMode] = useState<'login' | 'register' | 'reset'>('login');
+export function AuthView({
+  lang,
+  onChangeLang,
+  theme,
+  onChangeTheme,
+  initialMode = 'login',
+  initialEmail = '',
+  initialToken = '',
+  onModeNavigate,
+  onAuthenticated,
+}: Props) {
+  const [mode, setMode] = useState<AuthMode>(initialMode);
   const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(initialEmail);
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [token, setToken] = useState('');
-  const [hasTokenStep, setHasTokenStep] = useState(false);
+  const [token, setToken] = useState(initialToken);
+  const [hasTokenStep, setHasTokenStep] = useState(Boolean(initialToken));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
+
+  useEffect(() => {
+    setMode(initialMode);
+    if (initialEmail) setEmail(initialEmail);
+    if (initialToken) {
+      setToken(initialToken);
+      setHasTokenStep(true);
+    }
+  }, [initialMode, initialEmail, initialToken]);
+
+  function switchMode(next: AuthMode) {
+    setMode(next);
+    if (next !== 'reset') {
+      setHasTokenStep(false);
+    }
+    setError(null);
+    setInfo(null);
+    onModeNavigate?.(next);
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -44,8 +78,7 @@ export function AuthView({ lang, onChangeLang, theme, onChangeTheme, onAuthentic
         setInfo('If that email is registered, reset instructions were sent.');
       } else {
         await api.resetPassword(email, token, password, confirmPassword);
-        setMode('login');
-        setHasTokenStep(false);
+        switchMode('login');
         setPassword('');
         setConfirmPassword('');
         setToken('');
@@ -156,16 +189,16 @@ export function AuthView({ lang, onChangeLang, theme, onChangeTheme, onAuthentic
         <div className="mt-5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
           {mode === 'login' && (
             <>
-              <button type="button" onClick={() => { setMode('reset'); setError(null); setInfo(null); }} className="text-emerald-700 dark:text-emerald-400 hover:underline">
+              <button type="button" onClick={() => switchMode('reset')} className="text-emerald-700 dark:text-emerald-400 hover:underline">
                 {t(lang, 'forgotPassword')}
               </button>
-              <button type="button" onClick={() => { setMode('register'); setError(null); setInfo(null); }} className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline">
+              <button type="button" onClick={() => switchMode('register')} className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline">
                 {t(lang, 'createAccount')}
               </button>
             </>
           )}
           {mode === 'register' && (
-            <button type="button" onClick={() => { setMode('login'); setError(null); }} className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline">
+            <button type="button" onClick={() => switchMode('login')} className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline">
               {t(lang, 'backToLogin')}
             </button>
           )}
@@ -176,7 +209,7 @@ export function AuthView({ lang, onChangeLang, theme, onChangeTheme, onAuthentic
                   {t(lang, 'haveToken')}
                 </button>
               )}
-              <button type="button" onClick={() => { setMode('login'); setHasTokenStep(false); setError(null); }} className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline">
+              <button type="button" onClick={() => switchMode('login')} className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline">
                 {t(lang, 'backToLogin')}
               </button>
             </>
